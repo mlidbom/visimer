@@ -117,6 +117,91 @@ test('Box: adds one of another shape', async ({ page }) => {
   await expect.poll(() => sourceIn(page)).toBe('flowchart LR\n  A --> B\n  C{Sure?}\n')
 })
 
+// How much the drawing is zoomed, and how far it reaches outside the canvas.
+const drawingIn = (page: Page) =>
+  page.evaluate(() => {
+    const svg = document.querySelector<SVGSVGElement>('.mw-svg-host > svg')!
+    const drawing = svg.getBoundingClientRect()
+    const canvas = document.querySelector('#canvas')!.getBoundingClientRect()
+    return {
+      zoom: drawing.width / svg.viewBox.baseVal.width,
+      outside: Math.max(0, canvas.left - drawing.left, canvas.top - drawing.top, drawing.right - canvas.right, drawing.bottom - canvas.bottom),
+    }
+  })
+
+for (const { add, source } of [
+  { add: 'Class', source: 'classDiagram\n  class Dog\n  class Cat\n  class Horse\n  class Cow\n' },
+  { add: 'Participant', source: 'sequenceDiagram\n  Alice->>Bob: Hello\n  Bob-->>Alice: Hi\n' },
+  { add: 'State', source: 'stateDiagram-v2\n  Idle --> Busy: start\n  Busy --> Idle\n' },
+  { add: 'Entity', source: 'erDiagram\n  CUSTOMER ||--o{ ORDER : places\n' },
+  { add: 'Box', source: 'flowchart TD\n  A --> B\n  B --> C\n' },
+]) {
+  test(`${add}: keeps the whole diagram in view when one is added and named`, async ({ page }) => {
+    await page.setViewportSize({ width: 520, height: 560 })
+    await open(page, source)
+    const before = await drawingIn(page)
+    expect(before.outside).toBe(0)
+
+    await button(page, add).click()
+    await page.locator('#canvas [contenteditable="true"]').waitFor()
+    const added = await drawingIn(page)
+    expect(added.outside).toBe(0)
+    expect(added.zoom).toBeLessThan(0.99 * before.zoom)
+
+    await page.keyboard.type('WithAVeryLongNameThatNeedsMuchMoreRoomThanTheOthers')
+    await page.keyboard.press('Enter')
+    await expect.poll(async () => (await drawingIn(page)).zoom).toBeLessThan(0.99 * added.zoom)
+    expect((await drawingIn(page)).outside).toBe(0)
+  })
+
+  test(`${add}: keeps the zoom when one is added while a part of the diagram is in view`, async ({ page }) => {
+    await page.setViewportSize({ width: 520, height: 560 })
+    await open(page, source)
+    for (let i = 0; i < 3; i++) await page.getByTitle('Zoom in').click()
+    const before = await drawingIn(page)
+    expect(before.outside).toBeGreaterThan(0)
+
+    await button(page, add).click()
+    await page.locator('#canvas [contenteditable="true"]').waitFor()
+    await page.keyboard.type('Named')
+    await page.keyboard.press('Enter')
+    await expect(drawn(page, 'Named')).toBeVisible()
+    expect((await drawingIn(page)).zoom).toBeCloseTo(before.zoom, 3)
+  })
+}
+
+test('Box: leaves the view alone once the name is left as it is', async ({ page }) => {
+  await page.setViewportSize({ width: 520, height: 560 })
+  await open(page, 'flowchart TD\n  A --> B\n  B --> C\n')
+  await button(page, 'Box').click()
+  await page.locator('#canvas [contenteditable="true"]').waitFor()
+  await page.keyboard.press('Escape')
+  const added = await drawingIn(page)
+  // Moves the drawing partly out of view.
+  await page.mouse.move(20, 540)
+  await page.mouse.down()
+  await page.mouse.move(220, 540, { steps: 5 })
+  await page.mouse.up()
+  const { outside } = await drawingIn(page)
+  expect(outside).toBeGreaterThan(100)
+
+  await page.evaluate(() => window.diagramEditor.setSource('flowchart TD\n  A --> B\n  B --> C\n  D[New box] --> C\n'))
+  await expect.poll(async () => (await drawings(page)).length).toBe(3)
+  expect((await drawingIn(page)).zoom).toBeCloseTo(added.zoom, 3)
+  expect((await drawingIn(page)).outside).toBeGreaterThan(0)
+})
+
+test('Box: keeps the zoom when there is room for one more', async ({ page }) => {
+  await open(page, 'flowchart TD\n  A --> B\n  B --> C\n')
+  for (let i = 0; i < 2; i++) await page.getByTitle('Zoom out').click()
+  const before = await drawingIn(page)
+  await button(page, 'Box').click()
+  await page.locator('#canvas [contenteditable="true"]').waitFor()
+  const added = await drawingIn(page)
+  expect(added.outside).toBe(0)
+  expect(added.zoom).toBeCloseTo(before.zoom, 3)
+})
+
 for (const { type, source, connected } of [
   { type: 'class', source: 'classDiagram\n  class Aa\n  class Bb\n', connected: /Aa --> Bb/ },
   { type: 'state', source: 'stateDiagram-v2\n  Aa\n  Bb\n', connected: /Aa --> Bb/ },

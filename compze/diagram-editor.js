@@ -219,12 +219,14 @@
 
   // ---------- what the buttons and the keys do ----------
 
+  const openLabel = () => canvas.querySelector('[contenteditable="true"]')
+
   // Visimer checks what was being typed against a new drawing first. When it refuses that, the label stays open, and Visimer says why.
   const onceNothingIsBeingChecked = async (action) => {
     const outcomes = [outcomeSincePress, view.whenWritesSettle()]
     outcomeSincePress = true
     const areWritten = (await Promise.all(outcomes)).every(Boolean)
-    const refused = areWritten ? null : canvas.querySelector('[contenteditable="true"]')
+    const refused = areWritten ? null : openLabel()
     ;(refused ?? canvas).focus({ preventScroll: true })
     if (areWritten) action()
   }
@@ -246,14 +248,36 @@
   let toBeNamed = null
   const add = (op) =>
     onceNothingIsBeingChecked(() => {
+      zoomToKeepInView = isWholeInView() ? zoom() : null
       toBeNamed = editor.dispatch(op)?.created?.[0] ?? null
     })
   const nameWhatWasAdded = () => {
     const added = toBeNamed
     toBeNamed = null
+    if (!added || !isDrawn) return (zoomToKeepInView = null)
     // Visimer tells that it has drawn before it's quite done with that.
-    if (added && isDrawn) queueMicrotask(() => editor.entityExists(added) && view.editEntityLabel(added))
+    queueMicrotask(() => editor.entityExists(added) && view.editEntityLabel(added))
   }
+
+  // A diagram that is in view as a whole stays so when something is added, and when that gets its name. Visimer itself keeps the zoom, and moves
+  // the view to what is typed. Zooming while typing ends this. Null when there is nothing to keep in view.
+  let zoomToKeepInView = null
+  const drawing = () => canvas.querySelector('.mw-svg-host > svg')
+  const zoom = () => drawing()?.getScreenCTM().a ?? 1
+  const isWholeInView = () => {
+    const [inner, outer] = [drawing() ?? canvas, canvas].map((it) => it.getBoundingClientRect())
+    return inner.left >= outer.left && inner.top >= outer.top && inner.right <= outer.right && inner.bottom <= outer.bottom
+  }
+  const keepInView = () => {
+    if (zoomToKeepInView === null) return
+    if (Math.abs(zoom() / zoomToKeepInView - 1) < 0.001 && !isWholeInView()) view.fitView()
+    zoomToKeepInView = zoom()
+  }
+  // When the name was left as it was, nothing is drawn. What the person then does is something else.
+  const endOfNaming = () => {
+    if (!openLabel()) zoomToKeepInView = null
+  }
+  for (const event of ['pointerdown', 'keydown']) window.addEventListener(event, endOfNaming, { capture: true })
 
   const isTyping = () => canvas.contains(document.activeElement) && document.activeElement.matches('input, textarea, [contenteditable="true"]')
 
@@ -314,6 +338,7 @@
         isDrawn = ok
         tell({ kind: 'drawn', error: ok ? null : error })
         refreshBar()
+        keepInView()
         nameWhatWasAdded()
       })
       view.on('toolChange', refreshBar)

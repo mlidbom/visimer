@@ -26,7 +26,7 @@ use your project from depending on it.
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Visimer" Version="2.0.0-compze.2" GeneratePathProperty="true" PrivateAssets="all" />
+  <PackageReference Include="Visimer" Version="2.0.0-compze.3" GeneratePathProperty="true" PrivateAssets="all" />
   <None Include="$(PkgVisimer)/diagram-editor.*;$(PkgVisimer)/visimer.min.js" Link="DiagramEditor/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
 </ItemGroup>
 ```
