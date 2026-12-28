@@ -4,7 +4,8 @@
 JavaScript file for a web page in a .NET application. Nothing else is needed: neither Node, npm nor a network.
 
 The package is built from [our fork](https://github.com/mlidbom/visimer), and not by Visimer's makers. Its version is theirs raised by one, with
-a suffix of our own: `1.2.3-compze.1` is Visimer 1.2.2.
+a suffix of our own: `1.2.3-compze.1` is Visimer 1.2.2. A package of code that they haven't released yet has the version that they're about to
+release: `2.0.0-compze.1` is their code of 28 December 2026, before their 2.0.0.
 
 ## What is in the package
 
@@ -18,7 +19,7 @@ use your project from depending on it.
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Visimer" Version="1.2.3-compze.1" GeneratePathProperty="true" PrivateAssets="all" />
+  <PackageReference Include="Visimer" Version="2.0.0-compze.1" GeneratePathProperty="true" PrivateAssets="all" />
   <EmbeddedResource Include="$(PkgVisimer)/visimer.min.js" LogicalName="visimer.min.js" />
 </ItemGroup>
 ```

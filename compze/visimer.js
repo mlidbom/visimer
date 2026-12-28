@@ -2,4 +2,4 @@
 // which needs a name here.
 export * from '@visimer/core'
 export * from '@visimer/dom'
-export { default as mermaid } from 'mermaid12'
+export { default as mermaid } from 'mermaid13'

@@ -51,7 +51,7 @@ const diagrams = [
     edited: 'sequenceDiagram\n  Alice->>Bob: Renamed\n',
   },
   { type: 'state', code: 'stateDiagram-v2\n  Idle --> Busy: start\n', label: 'start', edited: 'stateDiagram-v2\n  Idle --> Busy: Renamed\n' },
-  { type: 'er', code: 'erDiagram\n  CUSTOMER ||--o{ ORDER : places\n', label: 'places', edited: 'erDiagram\n  CUSTOMER ||--o{ ORDER : Renamed\n' },
+  { type: 'er', code: 'erDiagram\n  CUSTOMER ||--o{ ORDER : places\n', label: 'places', edited: 'erDiagram\n  CUSTOMER ||--o{ ORDER : "Renamed"\n' },
 ]
 
 for (const { type, code, label, edited } of diagrams)

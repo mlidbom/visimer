@@ -1,7 +1,8 @@
 # Our fork's own workflow. Upstream's, release.yml, publishes their npm packages. It's left as it is, but is turned off in the fork, whose
 # settings on GitHub also allow only actions of GitHub's and of mlidbom's.
 # Builds and tests every push, and publishes the package Visimer to https://nuget.compze.net/index.json when a tag of our own is pushed:
-# upstream's latest version raised by one, and -compze.N, such as 1.2.3-compze.1. All that makes the package is in the folder compze.
+# upstream's latest version raised by one, or the one that they're about to release, and -compze.N, such as 1.2.3-compze.1. All that makes the
+# package is in the folder compze.
 name: Compze
 
 on:
@@ -46,9 +47,6 @@ jobs:
       - name: Run upstream's typecheck
         run: pnpm typecheck
 
-      - name: Run upstream's browser tests with the Mermaid that we ship
-        run: pnpm run smoke --project="$(node -p "require('./package.json').devDependencies.mermaid12.split('@').pop()")"
-
       - name: Build the package's files
         run: node compze/build.mjs
 
@@ -70,10 +68,39 @@ jobs:
           path: compze/dist/*.nupkg
           if-no-files-found: error
 
+  # They take too long for one job.
+  upstreams-browser-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Install
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile --no-runtime
+          pnpm exec playwright install --with-deps chromium
+
+      - name: Run upstream's browser tests with the Mermaid that we ship
+        run: |
+          mermaid="$(node -p "require('./package.json').devDependencies.mermaid13.split('@').pop()")"
+          pnpm run smoke --project="$mermaid" --fully-parallel --shard=${{ matrix.part }}/${{ strategy.job-total }}
+
   publish:
     name: Publish to the Compze feed
     if: github.ref_type == 'tag'
-    needs: build-and-test
+    needs: [build-and-test, upstreams-browser-tests]
     uses: mlidbom/nuget-feed/.github/workflows/publish.yml@1cb9ce40f2f24cf4eadf667a9ab8e50b4852a2b6
     with:
       artifact: packages

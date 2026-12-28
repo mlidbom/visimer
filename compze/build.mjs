@@ -24,7 +24,7 @@ const inputs = Object.entries(metafile.outputs['compze/dist/visimer.min.js'].inp
   .filter(([, { bytesInOutput }]) => bytesInOutput > 0)
   .map(([path]) => path)
 
-// esbuild keeps only the notices marked as such, with /*! or @license. Those of elkjs aren't, and must stay in the file.
+// esbuild keeps only the notices marked as such, with /*! or @license. These are the others, which stay in the file too.
 const notices = new Set()
 for (const path of inputs) {
   for (const [comment] of read(path).matchAll(/\/\*(?!!)[\s\S]*?\*\//g)) {
@@ -44,17 +44,16 @@ for (const path of inputs) {
   if (!name.startsWith('@visimer/') && name !== 'visimer-monorepo') packages.set(`${name}@${version}`, folder)
 }
 
-// Some packages have code of others built into them. compze/licences has the licences of that: those that esbuild's comments tell of are
-// checked here, and the others were found by reading what the packages were built with.
-const extra = readdirSync(join(root, 'compze/licences')).map((file) => file.replace(/\.txt$/, ''))
+// A package can have code of others built into it. Mermaid 13's own packages tell of theirs in a THIRD_PARTY_NOTICES, which is read below.
+// Code that a bundler put in is told by its comments, and nothing here has the licence of that.
 const missing = new Set()
 for (const path of inputs) {
   for (const [, name, version] of read(path).matchAll(/^\s*\/\/ \S*node_modules\/\.pnpm\/([^/\s]+?)@(\d[^/_\s]*)\S*$/gm)) {
     const id = `${name.replace('+', '/')}@${version}`
-    if (!packages.has(id) && !extra.includes(id)) missing.add(`${id}, in ${path}`)
+    if (!packages.has(id)) missing.add(`${id}, in ${path}`)
   }
 }
-if (missing.size) throw new Error(`Add the licences of these to compze/licences:\n${[...missing].join('\n')}`)
+if (missing.size) throw new Error(`The licences of these are missing:\n${[...missing].join('\n')}`)
 
 const texts = new Map()
 const add = (id, text) => {
@@ -62,22 +61,12 @@ const add = (id, text) => {
   texts.set(text, [...(texts.get(text) ?? []), id])
 }
 for (const [id, folder] of [...packages].sort(([a], [b]) => (a < b ? -1 : 1))) {
-  // dompurify's LICENSE-MPL is left out: we use it under the Apache License 2.0, which it lets us choose.
   const files = readdirSync(join(root, folder)).filter((file) => /^(licen[cs]e|notice|third_party_notices)(\.(md|txt))?$/i.test(file))
   if (!files.some((file) => /^licen[cs]e/i.test(file))) throw new Error(`${id} has no licence file`)
   for (const file of files) add(id, read(join(folder, file)))
 }
-for (const id of extra) add(id, read(`compze/licences/${id}.txt`))
 
-const elkjs = [...packages.keys()].find((id) => id.startsWith('elkjs@'))
-const sections = [...texts].map(([text, ids]) => {
-  const source =
-    ids[0] === elkjs
-      ? `elkjs is under the Eclipse Public License 2.0, and is used unmodified. Its source is at\n` +
-        `<https://github.com/kieler/elkjs/tree/${elkjs.split('@')[1]}>, and that of ELK, which it's built from, at\n<https://github.com/eclipse-elk/elk>.\n\n`
-      : ''
-  return `## ${ids.join(', ')}\n\n${source}\`\`\`\`text\n${text}\n\`\`\`\`\n`
-})
+const sections = [...texts].map(([text, ids]) => `## ${ids.join(', ')}\n\n\`\`\`\`text\n${text}\n\`\`\`\`\n`)
 writeFileSync(
   join(dist, 'THIRD-PARTY-NOTICES.md'),
   `# Third-party notices
