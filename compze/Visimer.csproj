@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Packs what build.mjs made. There is no code to compile, and so no assembly in the package. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <PackageId>Visimer</PackageId>
+    <Version>0.0.0-local</Version>
+    <Authors>Inkeep</Authors>
+    <Description>Visimer, the visual editor for Mermaid diagrams, and Mermaid itself, in one JavaScript file that needs neither Node, npm nor a network. Built from our fork, https://github.com/mlidbom/visimer, and not by Visimer's makers.</Description>
+    <PackageLicenseExpression>MIT AND Apache-2.0 AND BSD-3-Clause AND ISC AND EPL-2.0</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/mlidbom/visimer</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/mlidbom/visimer</RepositoryUrl>
+    <PackageTags>mermaid;diagram;editor;visual;javascript</PackageTags>
+    <PackageOutputPath>dist</PackageOutputPath>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <EnableDefaultItems>false</EnableDefaultItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="README.md;dist/visimer.min.js;dist/THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

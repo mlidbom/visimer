@@ -1,0 +1,81 @@
+# Our fork's own workflow. Upstream's, release.yml, publishes their npm packages. It's left as it is, but is turned off in the fork, whose
+# settings on GitHub also allow only actions of GitHub's and of mlidbom's.
+# Builds and tests every push, and publishes the package Visimer to https://nuget.compze.net/index.json when a tag of our own is pushed:
+# upstream's latest version raised by one, and -compze.N, such as 1.2.3-compze.1. All that makes the package is in the folder compze.
+name: Compze
+
+on:
+  push:
+    branches: ['**']
+    tags: ['*-compze.*']
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile --no-runtime
+          pnpm exec playwright install --with-deps chromium
+
+      - name: Run upstream's tests
+        run: pnpm test
+
+      - name: Run upstream's typecheck
+        run: pnpm typecheck
+
+      - name: Run upstream's browser tests with the Mermaid that we ship
+        run: pnpm run smoke --project="$(node -p "require('./package.json').devDependencies.mermaid12.split('@').pop()")"
+
+      - name: Build the package's files
+        run: node compze/build.mjs
+
+      - name: Test the built file in a browser without network
+        run: pnpm exec playwright test --config compze/test/playwright.config.ts
+
+      - name: Pack
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version=0.0.0-ci; fi
+          dotnet pack compze/Visimer.csproj -p:Version="$version"
+
+      - name: See that the package has the version of the tag
+        if: github.ref_type == 'tag'
+        run: test -f "compze/dist/Visimer.$GITHUB_REF_NAME.nupkg"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: compze/dist/*.nupkg
+          if-no-files-found: error
+
+  publish:
+    name: Publish to the Compze feed
+    if: github.ref_type == 'tag'
+    needs: build-and-test
+    uses: mlidbom/nuget-feed/.github/workflows/publish.yml@1cb9ce40f2f24cf4eadf667a9ab8e50b4852a2b6
+    with:
+      artifact: packages
+    secrets:
+      feed-key: ${{ secrets.NUGET_FEED_KEY }}
