@@ -12,6 +12,12 @@ release: `2.0.0-compze.1` is their code of 28 December 2026, before their 2.0.0.
 - `visimer.min.js`: a classic script that sets the global `Visimer`.
 - `THIRD-PARTY-NOTICES.md`: the licences of everything in that file. Pass them on together with it.
 
+Mermaid 13 has some things in plugins, which aren't in the file. A diagram that uses them is drawn without them, and can be edited all the same:
+
+- Math, such as `$$x^2$$`, is shown as it's written.
+- `look: handDrawn` looks like any other diagram.
+- `layout: elk` gets Mermaid's own layout.
+
 ## Get the files in a build
 
 `GeneratePathProperty` makes NuGet set `$(PkgVisimer)` to the package's folder. The package has no assembly, and `PrivateAssets` keeps those who
