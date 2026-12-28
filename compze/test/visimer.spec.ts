@@ -1,10 +1,9 @@
 // Tests the very file that we ship. Upstream's own browser tests bundle the sources themselves, so they don't load it.
-import { expect, test as base } from '@playwright/test'
+import { expect } from '@playwright/test'
 import { build } from 'esbuild'
-import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import type * as core from '@visimer/core'
 import type * as dom from '@visimer/dom'
+import { testOf } from './page'
 
 declare const Visimer: typeof core & typeof dom & { mermaid: dom.MermaidLike }
 declare global {
@@ -14,21 +13,7 @@ declare global {
   }
 }
 
-const test = base.extend({
-  page: async ({ page }, use) => {
-    const problems: string[] = []
-    page.on('console', (message) => {
-      if (['warning', 'error'].includes(message.type())) problems.push(message.text())
-    })
-    page.on('pageerror', (error) => problems.push(error.message))
-    page.on('request', (request) => {
-      if (!/^(file|data|blob):/.test(request.url())) problems.push('Requested ' + request.url())
-    })
-    await page.goto(pathToFileURL(resolve('compze/test/page.html')).href)
-    await use(page)
-    expect(problems).toEqual([])
-  },
-})
+const test = testOf('compze/test/page.html')
 
 test('exports all that upstream exports, and mermaid', async ({ page }) => {
   const exportsOf = async (entry: string) => {

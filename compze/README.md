@@ -1,7 +1,7 @@
 # Visimer
 
-[Visimer](https://github.com/inkeep/visimer), the visual editor for [Mermaid](https://mermaid.js.org) diagrams, and Mermaid itself, in one
-JavaScript file for a web page in a .NET application. Nothing else is needed: neither Node, npm nor a network.
+[Visimer](https://github.com/inkeep/visimer), the visual editor for [Mermaid](https://mermaid.js.org) diagrams, as a finished web page for a
+web view in a .NET application. Nothing else is needed: neither Node, npm nor a network.
 
 The package is built from [our fork](https://github.com/mlidbom/visimer), and not by Visimer's makers. Its version is theirs raised by one, with
 a suffix of our own: `1.2.3-compze.1` is Visimer 1.2.2. A package of code that they haven't released yet has the version that they're about to
@@ -9,8 +9,9 @@ release: `2.0.0-compze.1` is their code of 28 December 2026, before their 2.0.0.
 
 ## What is in the package
 
-- `visimer.min.js`: a classic script that sets the global `Visimer`.
-- `THIRD-PARTY-NOTICES.md`: the licences of everything in that file. Pass them on together with it.
+- `diagram-editor.html` and `diagram-editor.js`: the finished editor, with a bar of buttons above the diagram.
+- `visimer.min.js`: Visimer and Mermaid, in a classic script that sets the global `Visimer`.
+- `THIRD-PARTY-NOTICES.md`: the licences of everything in `visimer.min.js`. Pass them on together with it.
 
 Mermaid 13 has some things in plugins, which aren't in the file. A diagram that uses them is drawn without them, and can be edited all the same:
 
@@ -25,14 +26,42 @@ use your project from depending on it.
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Visimer" Version="2.0.0-compze.1" GeneratePathProperty="true" PrivateAssets="all" />
-  <EmbeddedResource Include="$(PkgVisimer)/visimer.min.js" LogicalName="visimer.min.js" />
+  <PackageReference Include="Visimer" Version="2.0.0-compze.2" GeneratePathProperty="true" PrivateAssets="all" />
+  <None Include="$(PkgVisimer)/diagram-editor.*;$(PkgVisimer)/visimer.min.js" LinkBase="DiagramEditor" CopyToOutputDirectory="PreserveNewest" />
 </ItemGroup>
 ```
 
-Any other item works as well, such as `None` with `CopyToOutputDirectory`.
+The three files must be in the same folder.
 
-## Use it in a page
+## Use the finished editor
+
+Open `diagram-editor.html` from its file, in Avalonia's `NativeWebView`. Its policy lets it load nothing but its own files, whatever a diagram
+says.
+
+**The application has the source and the history of it.** The editor tells of each change, and asks for undo and redo instead of doing it.
+
+The application calls these, as JavaScript in the page:
+
+| Call | What it does |
+|---|---|
+| `diagramEditor.open(source, looks)` | Shows the diagram. Call it once for each `loaded`, before the others. |
+| `diagramEditor.setSource(source)` | Shows another source. It wins over an edit that is still being checked, and never leads to an `edited`. |
+| `diagramEditor.setLooks(looks)` | Changes the looks: `{ theme, background }`, where `theme` is one of Mermaid's, `'dark'` or `'default'`, and `background` a colour of CSS. |
+| `diagramEditor.setHistory({ canUndo, canRedo })` | Enables the buttons for undo and redo. Both are disabled before the first call. |
+| `diagramEditor.finishLabel()` | Has what the person is typing in the diagram written, and answers with `finished`. |
+
+The page calls `invokeCSharpAction` with each message, as JSON:
+
+| Message | What it tells |
+|---|---|
+| `{ kind: 'loaded' }` | The page is ready for `open`. It comes again when the page is loaded again. |
+| `{ kind: 'edited', source, previous, edit }` | The person has changed the diagram. `previous` is the source that the change was made in: ignore the message when the application has another one by now, as that is on its way to the page. `edit` is a number. Messages in a row with the same number are one step to undo. |
+| `{ kind: 'drawn', error }` | The source has been drawn, or can't be. `error` is null, or says why. The last drawing then stays. |
+| `{ kind: 'finished', isWritten }` | The answer to `finishLabel`, after any `edited` that it led to. When `isWritten` is false, the text can't be used. The label stays open, and says so. |
+| `{ kind: 'undo' }`, `{ kind: 'redo' }` | The person wants that, by button or by key. |
+| `{ kind: 'accept' }`, `{ kind: 'cancel' }` | The person has pressed Ctrl+Enter, or Escape with nothing left in the editor to go back from. |
+
+## Use Visimer in a page of your own
 
 `Visimer` has all that `@visimer/core` and `@visimer/dom` export, under the same names, and Mermaid's default export as `mermaid`.
 

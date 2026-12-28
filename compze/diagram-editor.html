@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- Nothing is loaded from the network, whatever a diagram says. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src file:; style-src 'unsafe-inline'; img-src data:; font-src data:"
+    />
+    <title>Diagram</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; }
+      body { display: flex; flex-direction: column; font: 13px/1 "Segoe UI", system-ui, sans-serif; }
+      #canvas { flex: 1; min-height: 0; }
+      /* As Visimer has it for the boxes of a flowchart. */
+      #canvas.mw-tool-connect :is([data-mw-entity^="class:"], [data-mw-entity^="state:"], [data-mw-entity^="entity:"]) { cursor: crosshair; }
+
+      #bar { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 4px 6px; color: CanvasText; user-select: none; border-bottom: 1px solid color-mix(in srgb, CanvasText 18%, transparent); }
+      #bar .group { display: flex; gap: 2px; }
+      #bar button { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; white-space: nowrap; }
+      #bar button:enabled:hover { background: color-mix(in srgb, CanvasText 10%, transparent); }
+      #bar button:disabled { opacity: 0.4; }
+      #bar button[aria-pressed="true"] { background: #6366f1; color: #fff; }
+      #bar button.opens-shapes { padding: 0 4px; margin-left: -4px; }
+      #bar svg { height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+      #bar [popover] { position-area: bottom span-right; position-try-fallbacks: flip-inline; margin: 4px 0; padding: 4px; border: 1px solid color-mix(in srgb, CanvasText 25%, transparent); border-radius: 8px; background: Canvas; color: CanvasText; box-shadow: 0 6px 20px rgb(0 0 0 / 0.3); }
+      #bar [popover]:popover-open { display: flex; flex-direction: column; }
+    </style>
+  </head>
+  <body>
+    <div id="bar" role="toolbar" aria-label="Diagram"></div>
+    <div id="canvas"></div>
+    <script src="visimer.min.js"></script>
+    <script src="diagram-editor.js"></script>
+  </body>
+</html>

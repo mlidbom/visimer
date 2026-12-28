@@ -17,6 +17,6 @@
     <EnableDefaultItems>false</EnableDefaultItems>
   </PropertyGroup>
   <ItemGroup>
-    <None Include="README.md;dist/visimer.min.js;dist/THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
+    <None Include="README.md;dist/visimer.min.js;dist/diagram-editor.html;dist/diagram-editor.js;dist/THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

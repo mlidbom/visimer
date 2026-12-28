@@ -1,6 +1,7 @@
-// Makes the two files of our NuGet package, in compze/dist: visimer.min.js, and THIRD-PARTY-NOTICES.md with the licences of all that is in it.
+// Makes the files of our NuGet package, in compze/dist: visimer.min.js, THIRD-PARTY-NOTICES.md with the licences of all that is in it, and the
+// two of the finished editor, which are copied as they are.
 import { build } from 'esbuild'
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -20,6 +21,8 @@ const { metafile } = await build({
   metafile: true,
   logLevel: 'info',
 })
+for (const file of ['diagram-editor.html', 'diagram-editor.js']) copyFileSync(join(root, 'compze', file), join(dist, file))
+
 const inputs = Object.entries(metafile.outputs['compze/dist/visimer.min.js'].inputs)
   .filter(([, { bytesInOutput }]) => bytesInOutput > 0)
   .map(([path]) => path)

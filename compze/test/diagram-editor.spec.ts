@@ -1,0 +1,456 @@
+// Tests the finished editor as an application uses it: through what it calls, and the messages that it gets.
+import { expect, test as base, type Locator, type Page } from '@playwright/test'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import type { MermaidLike } from '@visimer/dom'
+import { testOf } from './page'
+
+type Message = { kind: string; source?: string; previous?: string; edit?: number; error?: string | null; isWritten?: boolean }
+type Edited = Required<Pick<Message, 'source' | 'previous' | 'edit'>>
+
+declare const Visimer: { mermaid: MermaidLike }
+declare global {
+  interface Window {
+    messages: Message[]
+    invokeCSharpAction: (message: string) => void
+    diagramEditor: {
+      open(source: string, looks: { theme: string; background: string }): void
+      setSource(source: string): void
+      setLooks(looks: { theme: string; background: string }): void
+      setHistory(history: { canUndo: boolean; canRedo: boolean }): void
+      finishLabel(): Promise<void>
+    }
+  }
+}
+
+const test = testOf('compze/dist/diagram-editor.html').extend<{ application: void }>({
+  // Playwright sets this up before the page above is opened.
+  context: async ({ context }, use) => {
+    await context.addInitScript(() => {
+      window.messages = []
+      window.invokeCSharpAction = (message) => window.messages.push(JSON.parse(message))
+    })
+    await use(context)
+  },
+})
+
+const light = { theme: 'default', background: '#ffffff' }
+const dark = { theme: 'dark', background: '#1e1e1e' }
+
+const messages = (page: Page) => page.evaluate(() => window.messages)
+const kinds = async (page: Page, ...wanted: string[]) => (await messages(page)).map(({ kind }) => kind).filter((kind) => wanted.includes(kind))
+const edits = async (page: Page) => (await messages(page)).filter(({ kind }) => kind === 'edited') as Edited[]
+const sourceIn = async (page: Page) => (await edits(page)).at(-1)?.source
+const drawings = async (page: Page) => (await messages(page)).filter(({ kind }) => kind === 'drawn')
+
+const open = async (page: Page, source: string) => {
+  await page.evaluate(([source, light]) => window.diagramEditor.open(source, light), [source, light] as const)
+  await expect.poll(() => drawings(page)).toHaveLength(1)
+}
+
+const button = (page: Page, name: string) => page.locator('#bar').getByRole('button', { name, exact: true })
+const drawn = (page: Page, text: string) => page.locator('.mw-svg-host > svg').getByText(text, { exact: true }).first()
+const buttonsIn = (page: Page) => page.locator('#bar button:visible').evaluateAll((all) => all.map((it) => it.textContent || it.getAttribute('title')))
+
+const middleOf = async (it: Locator) => {
+  const { x, y, width, height } = (await it.boundingBox())!
+  return [x + width / 2, y + height / 2] as const
+}
+const drag = async (page: Page, from: Locator, to: Locator) => {
+  const [start, end] = [await middleOf(from), await middleOf(to)]
+  await page.mouse.move(...start)
+  await page.mouse.down()
+  await page.mouse.move(...end, { steps: 5 })
+  await page.mouse.up()
+}
+
+const adding = [
+  { source: 'classDiagram\n  class A\n', add: 'Class', expected: 'classDiagram\n  class A\n  class Named {\n  }\n' },
+  { source: 'sequenceDiagram\n  participant A\n', add: 'Participant', expected: 'sequenceDiagram\n  participant A\n  participant Named\n' },
+  { source: 'sequenceDiagram\n  participant A\n', add: 'Actor', expected: 'sequenceDiagram\n  participant A\n  actor Named\n' },
+  { source: 'stateDiagram-v2\n  A --> B\n', add: 'State', expected: 'stateDiagram-v2\n  A --> B\n  s1: Named\n' },
+  { source: 'erDiagram\n  A ||--o{ B : has\n', add: 'Entity', expected: 'erDiagram\n  A ||--o{ B : has\n  Named {\n    string id\n  }\n' },
+  { source: 'flowchart LR\n  A --> B\n', add: 'Box', expected: 'flowchart LR\n  A --> B\n  C[Named]\n' },
+]
+
+for (const { source, add, expected } of adding)
+  test(`${add}: adds one, ready to be named`, async ({ page }) => {
+    await open(page, source)
+    await button(page, add).click()
+    await expect(page.locator('#canvas [contenteditable="true"]')).toBeFocused()
+    await page.keyboard.type('Named')
+    await page.keyboard.press('Enter')
+
+    await expect.poll(() => sourceIn(page)).toBe(expected)
+    await expect(drawn(page, 'Named')).toBeVisible()
+    expect((await drawings(page)).filter(({ error }) => error)).toEqual([])
+  })
+
+for (const { source, add } of [
+  { source: 'classDiagram', add: 'Class' },
+  { source: 'classDiagram\n  direction LR\n', add: 'Class' },
+  { source: 'sequenceDiagram', add: 'Participant' },
+  { source: 'sequenceDiagram\n  autonumber\n', add: 'Participant' },
+  { source: 'stateDiagram-v2', add: 'State' },
+  { source: 'stateDiagram-v2\n  direction LR\n', add: 'State' },
+  { source: 'erDiagram', add: 'Entity' },
+  { source: 'flowchart LR', add: 'Box' },
+])
+  test(`${add}: adds the first one to ${JSON.stringify(source)}`, async ({ page }) => {
+    await open(page, source)
+    await button(page, add).click()
+    await page.locator('#canvas [contenteditable="true"]').waitFor()
+    await page.keyboard.type('First')
+    await page.keyboard.press('Enter')
+    await expect(drawn(page, 'First')).toBeVisible()
+    expect((await drawings(page)).at(-1)!.error).toBeNull()
+  })
+
+test('Box: adds one of another shape', async ({ page }) => {
+  await open(page, 'flowchart LR\n  A --> B\n')
+  await button(page, 'Add a box of another shape').click()
+  await button(page, 'Diamond').click()
+  await expect(button(page, 'Diamond')).toBeHidden()
+  await page.locator('#canvas [contenteditable="true"]').waitFor()
+  await page.keyboard.type('Sure?')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => sourceIn(page)).toBe('flowchart LR\n  A --> B\n  C{Sure?}\n')
+})
+
+for (const { type, source, connected } of [
+  { type: 'class', source: 'classDiagram\n  class Aa\n  class Bb\n', connected: /Aa --> Bb/ },
+  { type: 'state', source: 'stateDiagram-v2\n  Aa\n  Bb\n', connected: /Aa --> Bb/ },
+  { type: 'er', source: 'erDiagram\n  Aa\n  Bb\n', connected: /Aa \|\|--o\{ Bb/ },
+  { type: 'flowchart', source: 'flowchart LR\n  Aa\n  Bb\n', connected: /Aa --> Bb/ },
+])
+  test(`Connect: connects two by dragging, in a diagram of the type ${type}`, async ({ page }) => {
+    await open(page, source)
+    await expect(button(page, 'Connect')).toHaveAttribute('aria-pressed', 'false')
+    await button(page, 'Connect').click()
+    await expect(button(page, 'Connect')).toHaveAttribute('aria-pressed', 'true')
+    await drag(page, drawn(page, 'Aa'), drawn(page, 'Bb'))
+    await expect.poll(() => sourceIn(page)).toMatch(connected)
+
+    await button(page, 'Connect').click()
+    await expect(button(page, 'Connect')).toHaveAttribute('aria-pressed', 'false')
+    const { length } = await edits(page)
+    await drag(page, drawn(page, 'Bb'), drawn(page, 'Aa'))
+    await page.evaluate(() => window.diagramEditor.finishLabel())
+    expect(await edits(page)).toHaveLength(length)
+  })
+
+for (const { source, expected } of [
+  { source: 'classDiagram\n  class A\n', expected: 'classDiagram\n  direction LR\n  class A\n' },
+  { source: 'stateDiagram-v2\n  A --> B\n', expected: 'stateDiagram-v2\n  direction LR\n  A --> B\n' },
+  { source: 'flowchart TD\n  A --> B\n', expected: 'flowchart LR\n  A --> B\n' },
+])
+  test(`Direction: changes that of ${source.split('\n')[0]}`, async ({ page }) => {
+    await open(page, source)
+    await button(page, 'Top to bottom').click()
+    await button(page, 'Left to right').click()
+    await expect.poll(() => sourceIn(page)).toBe(expected)
+    await expect(page.locator('#bar button:visible', { hasText: 'Left to right' })).toBeEnabled()
+    await expect(button(page, 'Top to bottom')).toBeHidden()
+  })
+
+test('Numbered messages: turns the numbers on and off', async ({ page }) => {
+  await open(page, 'sequenceDiagram\n  A->>B: Hi\n')
+  const numbered = button(page, 'Numbered messages')
+  await numbered.click()
+  await expect.poll(() => sourceIn(page)).toBe('sequenceDiagram\n  autonumber\n  A->>B: Hi\n')
+  await expect(numbered).toHaveAttribute('aria-pressed', 'true')
+  await numbered.click()
+  await expect.poll(() => sourceIn(page)).toBe('sequenceDiagram\n  A->>B: Hi\n')
+  await expect(numbered).toHaveAttribute('aria-pressed', 'false')
+})
+
+test('the buttons are those for the type of the diagram, also when that changes', async ({ page }) => {
+  const undoAndRedo = ['Undo (Ctrl+Z)', 'Redo (Ctrl+Y)']
+  await open(page, 'pie\n  "A" : 1\n')
+  expect(await buttonsIn(page)).toEqual(undoAndRedo)
+  for (const [source, ...expected] of [
+    ['classDiagram\n  class A', 'Class', 'Connect', 'Top to bottom'],
+    ['sequenceDiagram\n  A->>B: Hi', 'Participant', 'Actor', 'Numbered messages'],
+    ['stateDiagram-v2\n  direction RL\n  A --> B', 'State', 'Connect', 'Right to left'],
+    ['erDiagram\n  A', 'Entity', 'Connect'],
+    ['flowchart BT\n  A', 'Box', 'Add a box of another shape', 'Connect', 'Bottom to top'],
+    ['gantt\n  A : 2026-01-01, 1d'],
+    [''],
+  ]) {
+    await page.evaluate((source) => window.diagramEditor.setSource(source), source)
+    await expect.poll(() => buttonsIn(page)).toEqual([...undoAndRedo, ...expected])
+  }
+  expect(await edits(page)).toEqual([])
+})
+
+test('Connect ends when the diagram becomes one of a type without it', async ({ page }) => {
+  await open(page, 'flowchart LR\n  A\n')
+  await button(page, 'Connect').click()
+  await page.evaluate(() => window.diagramEditor.setSource('sequenceDiagram\n  A->>B: Hi\n'))
+  await expect(button(page, 'Participant')).toBeEnabled()
+  await page.evaluate(() => window.diagramEditor.setSource('flowchart LR\n  A\n'))
+  await expect(button(page, 'Connect')).toHaveAttribute('aria-pressed', 'false')
+})
+
+test('nothing can be added while the source has an error', async ({ page }) => {
+  await open(page, 'classDiagram\n  class A {\n')
+  expect((await drawings(page))[0].error).toContain('Unclosed class body')
+  await expect(button(page, 'Class')).toBeDisabled()
+  await expect(button(page, 'Connect')).toBeDisabled()
+  await expect(button(page, 'Top to bottom')).toBeDisabled()
+  await page.evaluate(() => window.diagramEditor.setSource('classDiagram\n  class A {\n  }\n'))
+  await expect(button(page, 'Class')).toBeEnabled()
+  expect((await drawings(page)).at(-1)!.error).toBeNull()
+})
+
+test('Undo and Redo ask the application, by button and by key', async ({ page }) => {
+  await open(page, 'flowchart LR\n  A --> B\n')
+  const undo = button(page, 'Undo (Ctrl+Z)')
+  const redo = button(page, 'Redo (Ctrl+Y)')
+  await expect(undo).toBeDisabled()
+  await expect(redo).toBeDisabled()
+
+  await button(page, 'Box').click()
+  await page.locator('#canvas [contenteditable="true"]').waitFor()
+  await page.keyboard.press('Enter')
+  await page.evaluate(() => window.diagramEditor.setHistory({ canUndo: true, canRedo: false }))
+  await expect(redo).toBeDisabled()
+  await undo.click()
+  await expect.poll(() => kinds(page, 'undo', 'redo')).toEqual(['undo'])
+
+  await page.evaluate(() => window.diagramEditor.setHistory({ canUndo: false, canRedo: true }))
+  await expect(undo).toBeDisabled()
+  await redo.click()
+  await expect.poll(() => kinds(page, 'undo', 'redo')).toEqual(['undo', 'redo'])
+
+  for (const key of ['Control+z', 'Control+y', 'Control+Shift+z']) await page.keyboard.press(key)
+  await expect.poll(() => kinds(page, 'undo', 'redo')).toEqual(['undo', 'redo', 'undo', 'redo', 'redo'])
+  // Visimer's own history isn't used.
+  expect(await edits(page)).toHaveLength(1)
+})
+
+test('Undo takes in what is being typed first', async ({ page }) => {
+  await open(page, 'flowchart LR\n  A[Old] --> B\n')
+  await page.evaluate(() => window.diagramEditor.setHistory({ canUndo: true, canRedo: false }))
+  await drawn(page, 'Old').dblclick()
+  await page.keyboard.type('New')
+  await button(page, 'Undo (Ctrl+Z)').click()
+  await expect.poll(() => kinds(page, 'undo')).toEqual(['undo'])
+  expect((await messages(page)).filter(({ kind }) => ['edited', 'undo'].includes(kind)).map(({ kind, source }) => source ?? kind)).toEqual([
+    'flowchart LR\n  A[New] --> B\n',
+    'undo',
+  ])
+})
+
+for (const { type, source, isWrittenAtPauses = false } of [
+  { type: 'class', source: 'classDiagram\n  class Old\n' },
+  { type: 'sequence', source: 'sequenceDiagram\n  Old->>B: Hi\n' },
+  { type: 'state', source: 'stateDiagram-v2\n  s1: Old\n', isWrittenAtPauses: true },
+  { type: 'er', source: 'erDiagram\n  Old\n' },
+  { type: 'flowchart', source: 'flowchart LR\n  A[Old] --> B\n', isWrittenAtPauses: true },
+])
+  test(`${type}: a name typed with pauses is one edit, and the next name another`, async ({ page }) => {
+    await open(page, source)
+    const rename = async (from: string, ...parts: string[]) => {
+      const { length } = await edits(page)
+      await drawn(page, from).dblclick()
+      await page.locator('#canvas [contenteditable="true"]').waitFor()
+      await page.keyboard.press('Control+a')
+      for (const [index, part] of parts.entries()) {
+        await page.keyboard.type(part)
+        if (isWrittenAtPauses) await expect.poll(async () => (await edits(page)).length).toBeGreaterThan(length + index)
+        else await page.waitForTimeout(500)
+      }
+      await page.keyboard.type('x')
+      await page.keyboard.press('Enter')
+      await expect(drawn(page, parts.join('') + 'x')).toBeVisible()
+      return (await edits(page)).slice(length)
+    }
+    const first = await rename('Old', 'New', 'Name')
+    const second = await rename('NewNamex', 'Other')
+    expect(first).toHaveLength(isWrittenAtPauses ? 3 : 1)
+    expect(second).toHaveLength(isWrittenAtPauses ? 2 : 1)
+    expect(new Set(first.map(({ edit }) => edit)).size).toBe(1)
+    expect(new Set(second.map(({ edit }) => edit)).size).toBe(1)
+    expect(second[0].edit).not.toBe(first[0].edit)
+
+    const all = [...first, ...second]
+    expect(all.map(({ previous }) => previous)).toEqual([source, ...all.map(({ source }) => source).slice(0, -1)])
+  })
+
+test('adding and naming are two edits', async ({ page }) => {
+  await open(page, 'classDiagram\n  class A\n')
+  await button(page, 'Class').click()
+  await page.locator('#canvas [contenteditable="true"]').waitFor()
+  await page.keyboard.type('Named')
+  await page.keyboard.press('Enter')
+  await expect(drawn(page, 'Named')).toBeVisible()
+  const numbers = (await edits(page)).map(({ edit }) => edit)
+  expect(numbers[0]).not.toBe(numbers[1])
+  expect(new Set(numbers).size).toBe(2)
+})
+
+test('Escape takes back what was typed, as the same edit', async ({ page }) => {
+  const source = 'flowchart LR\n  A[Old] --> B\n'
+  await open(page, source)
+  await drawn(page, 'Old').dblclick()
+  await page.keyboard.type('New')
+  await expect.poll(() => sourceIn(page)).toContain('New')
+  await page.keyboard.press('Escape')
+  await expect.poll(() => sourceIn(page)).toBe(source)
+  expect(new Set((await edits(page)).map(({ edit }) => edit)).size).toBe(1)
+  expect(await kinds(page, 'cancel')).toEqual([])
+})
+
+test('the source that the application sets wins over an edit that is being checked', async ({ page }) => {
+  await open(page, 'flowchart LR\n  A --> B\n')
+  // Visimer checks a deletion before it writes it.
+  const deleteWhatIsSelected = (setMeanwhile?: string) =>
+    page.evaluate((source) => {
+      document.querySelector('#canvas')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }))
+      if (source) window.diagramEditor.setSource(source)
+      return window.diagramEditor.finishLabel()
+    }, setMeanwhile)
+
+  await drawn(page, 'A').click()
+  await deleteWhatIsSelected('flowchart LR\n  C --> D\n')
+  await expect(drawn(page, 'D')).toBeVisible()
+  expect(await edits(page)).toEqual([])
+
+  await drawn(page, 'C').click()
+  await deleteWhatIsSelected()
+  expect(await edits(page)).toMatchObject([{ source: 'flowchart LR\n  D\n', previous: 'flowchart LR\n  C --> D\n' }])
+})
+
+test('tells once for each time it is asked that the label is finished', async ({ page }) => {
+  await open(page, 'flowchart LR\n  A[Old] --> B\n')
+  const finish = () => page.evaluate(() => window.diagramEditor.finishLabel())
+  await finish()
+  await drawn(page, 'Old').dblclick()
+  await page.keyboard.type('New')
+  await finish()
+  expect((await messages(page)).filter(({ kind }) => ['edited', 'finished'].includes(kind))).toEqual([
+    { kind: 'finished', isWritten: true },
+    { kind: 'edited', source: 'flowchart LR\n  A[New] --> B\n', previous: 'flowchart LR\n  A[Old] --> B\n', edit: 1 },
+    { kind: 'finished', isWritten: true },
+  ])
+
+  await drawn(page, 'New').dblclick()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.press('Delete')
+  await finish()
+  expect((await messages(page)).at(-1)).toEqual({ kind: 'finished', isWritten: false })
+  await expect(page.locator('#canvas [contenteditable="true"]')).toBeFocused()
+})
+
+test('Ctrl+Enter asks for OK, also while a label is typed', async ({ page }) => {
+  await open(page, 'flowchart LR\n  A[Old] --> B\n')
+  await page.locator('#canvas').focus()
+  await page.keyboard.press('Control+Enter')
+  await drawn(page, 'Old').dblclick()
+  await page.keyboard.press('Control+Enter')
+  expect(await kinds(page, 'accept')).toEqual(['accept', 'accept'])
+})
+
+test('Escape goes back one step at a time, and asks for Cancel last', async ({ page }) => {
+  await open(page, 'flowchart LR\n  A[Old] --> B\n')
+  await drawn(page, 'Old').click()
+  await button(page, 'Connect').click()
+  await button(page, 'Add a box of another shape').click()
+  const escape = () => page.keyboard.press('Escape')
+
+  await escape()
+  await expect(button(page, 'Diamond')).toBeHidden()
+  await expect(button(page, 'Connect')).toHaveAttribute('aria-pressed', 'true')
+  await escape()
+  await expect(button(page, 'Connect')).toHaveAttribute('aria-pressed', 'false')
+  await drawn(page, 'Old').click()
+  await expect(page.locator('.mw-popover')).toBeVisible()
+  await escape()
+  await expect(page.locator('.mw-popover')).toBeHidden()
+  expect(await kinds(page, 'cancel')).toEqual([])
+  await escape()
+  expect(await kinds(page, 'cancel')).toEqual(['cancel'])
+})
+
+test('has the looks that it is given', async ({ page }) => {
+  await open(page, 'flowchart LR\n  A --> B\n')
+  const looks = () =>
+    page.evaluate(() => {
+      const style = (selector: string) => getComputedStyle(document.querySelector(selector)!)
+      return { background: style('body').backgroundColor, bar: style('#bar').color, box: style('.node rect').fill }
+    })
+  const inLight = await looks()
+  expect(inLight).toMatchObject({ background: 'rgb(255, 255, 255)', bar: 'rgb(0, 0, 0)' })
+  await page.evaluate((dark) => window.diagramEditor.setLooks(dark), dark)
+  await expect.poll(looks).toMatchObject({ background: 'rgb(30, 30, 30)', bar: 'rgb(255, 255, 255)' })
+  await expect.poll(async () => (await looks()).box).not.toBe(inLight.box)
+})
+
+test('the menu for a new message closes with Escape, and not the editor', async ({ page }) => {
+  await open(page, 'sequenceDiagram\n  participant A\n  participant B\n  A->>B: Hi\n')
+  const [x] = await middleOf(drawn(page, 'A'))
+  const [, y] = await middleOf(drawn(page, 'Hi'))
+  await page.mouse.move(x, y)
+  await page.locator('.mw-lifeline-plus').first().click()
+  await expect(page.locator('.mw-plus-menu')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.mw-plus-menu')).toBeHidden()
+  expect(await kinds(page, 'cancel')).toEqual([])
+})
+
+// Mermaid can't draw it as soon as it says Bad.
+const failToDrawBad = (page: Page) =>
+  page.evaluate(() => {
+    const { render } = Visimer.mermaid
+    Visimer.mermaid.render = (id: string, source: string, ...rest: []) =>
+      source.includes('Bad') ? Promise.reject(new Error('Not drawable')) : render(id, source, ...rest)
+    window.diagramEditor.setHistory({ canUndo: true, canRedo: false })
+  })
+
+for (const name of ['Undo (Ctrl+Z)', 'Box'])
+  test(`${name}: does nothing when what was being typed can't be drawn, which stays open`, async ({ page }) => {
+    await open(page, 'flowchart LR\n  A[Old] --> B\n')
+    await failToDrawBad(page)
+    await drawn(page, 'Old').dblclick()
+    await page.keyboard.type('Bad')
+    await button(page, name).click()
+    const label = page.locator('#canvas [contenteditable="true"]')
+    await expect(label).toHaveText('Bad')
+    await expect(label).toBeFocused()
+    await page.evaluate(() => window.diagramEditor.finishLabel())
+    expect((await messages(page)).filter(({ kind }) => ['edited', 'undo', 'finished'].includes(kind))).toEqual([{ kind: 'finished', isWritten: false }])
+
+    await page.keyboard.press('Control+a')
+    await page.keyboard.type('Good')
+    await button(page, name).click()
+    await expect.poll(async () => (await edits(page))[0]?.source).toBe('flowchart LR\n  A[Good] --> B\n')
+  })
+
+test('an edit that turns out not to be drawable is taken back as the same edit', async ({ page }) => {
+  const source = 'flowchart LR\n  A[Old] --> B\n'
+  await open(page, source)
+  await failToDrawBad(page)
+  await drawn(page, 'Old').dblclick()
+  await page.keyboard.type('Bad')
+  // Visimer then writes at once, and checks afterwards.
+  await page.evaluate(() => window.dispatchEvent(new FocusEvent('blur')))
+  await expect.poll(async () => (await edits(page)).map(({ source }) => source)).toEqual([source.replace('Old', 'Bad'), source])
+  const [first, second] = await edits(page)
+  expect(second.edit).toBe(first.edit)
+})
+
+base('loads nothing from the network, whatever a diagram says', async ({ page }) => {
+  const outcomes: string[] = []
+  page.on('requestfinished', (request) => outcomes.push(`${new URL(request.url()).protocol} loaded`))
+  page.on('requestfailed', (request) => outcomes.push(`${request.url()} ${request.failure()!.errorText}`))
+  await page.context().setOffline(false)
+  await page.route('https://**', (route) => route.fulfill({ body: '' }))
+  await page.addInitScript(() => {
+    window.messages = []
+    window.invokeCSharpAction = (message) => window.messages.push(JSON.parse(message))
+  })
+  await page.goto(pathToFileURL(resolve('compze/dist/diagram-editor.html')).href)
+  await open(page, 'flowchart LR\n  A@{ img: "https://example.com/a.png", label: "Image" }\n')
+  expect(new Set(outcomes)).toEqual(new Set(['file: loaded', 'https://example.com/a.png csp']))
+})
