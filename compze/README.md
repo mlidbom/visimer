@@ -46,7 +46,7 @@ The application calls these, as JavaScript in the page:
 |---|---|
 | `diagramEditor.open(source, looks)` | Shows the diagram. Call it once for each `loaded`, before the others. |
 | `diagramEditor.setSource(source)` | Shows another source. It wins over an edit that is still being checked, and never leads to an `edited`. |
-| `diagramEditor.setLooks(looks)` | Changes the looks: `{ theme, background }`, where `theme` is one of Mermaid's, `'dark'` or `'default'`, and `background` a colour of CSS. |
+| `diagramEditor.setLooks(looks)` | Changes the looks: `{ theme, background, fontFamily }`, where `theme` is one of Mermaid's, `'dark'` or `'default'`, `background` a colour of CSS, and `fontFamily` a list of fonts as in CSS, for all text in the diagram. Without `fontFamily`, the diagram has Mermaid's default fonts. |
 | `diagramEditor.setHistory({ canUndo, canRedo })` | Enables the buttons for undo and redo. Both are disabled before the first call. |
 | `diagramEditor.finishLabel()` | Has what the person is typing in the diagram written, and answers with `finished`. |
 

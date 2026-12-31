@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import type { MermaidLike } from '@visimer/dom'
 import { testOf } from './page'
 
+type Looks = { theme: string; background: string; fontFamily?: string }
 type Message = { kind: string; source?: string; previous?: string; edit?: number; error?: string | null; isWritten?: boolean }
 type Edited = Required<Pick<Message, 'source' | 'previous' | 'edit'>>
 
@@ -14,9 +15,9 @@ declare global {
     messages: Message[]
     invokeCSharpAction: (message: string) => void
     diagramEditor: {
-      open(source: string, looks: { theme: string; background: string }): void
+      open(source: string, looks: Looks): void
       setSource(source: string): void
-      setLooks(looks: { theme: string; background: string }): void
+      setLooks(looks: Looks): void
       setHistory(history: { canUndo: boolean; canRedo: boolean }): void
       finishLabel(): Promise<void>
     }
@@ -470,6 +471,42 @@ test('has the looks that it is given', async ({ page }) => {
   await page.evaluate((dark) => window.diagramEditor.setLooks(dark), dark)
   await expect.poll(looks).toMatchObject({ background: 'rgb(30, 30, 30)', bar: 'rgb(255, 255, 255)' })
   await expect.poll(async () => (await looks()).box).not.toBe(inLight.box)
+})
+
+// The fonts of all the text that is drawn.
+const fontsIn = (page: Page) =>
+  page
+    .locator('.mw-svg-host > svg :is(text, foreignObject *)')
+    .evaluateAll((all) => [...new Set(all.filter((it) => it.textContent).map((it) => getComputedStyle(it).fontFamily))])
+
+for (const { type, source } of [
+  { type: 'class', source: 'classDiagram\n  class Aa\n  Aa --> Bb : has\n' },
+  { type: 'sequence', source: 'sequenceDiagram\n  participant Aa\n  Aa->>Bb: Hello\n' },
+  { type: 'state', source: 'stateDiagram-v2\n  Aa --> Bb: go\n' },
+  { type: 'er', source: 'erDiagram\n  Aa ||--o{ Bb : has\n' },
+  { type: 'flowchart', source: 'flowchart LR\n  Aa -->|yes| Bb\n' },
+])
+  test(`${type}: has the fonts that it is given, also while a label is typed`, async ({ page }) => {
+    await page.evaluate(
+      ([source, looks]) => window.diagramEditor.open(source, looks),
+      [source, { ...light, fontFamily: 'Georgia, "Courier New"' }] as const,
+    )
+    await expect.poll(() => fontsIn(page)).toEqual(['Georgia, "Courier New"'])
+    await page.evaluate((looks) => window.diagramEditor.setLooks(looks), { ...light, fontFamily: '"Courier New", Georgia' })
+    await expect.poll(() => fontsIn(page)).toEqual(['"Courier New", Georgia'])
+
+    await drawn(page, 'Aa').dblclick()
+    await expect(page.locator('#canvas [contenteditable="true"]')).toHaveCSS('font-family', '"Courier New", Georgia')
+  })
+
+test("has Mermaid's default fonts when it is given none", async ({ page }) => {
+  await open(page, 'flowchart LR\n  A --> B\n')
+  const fonts = await fontsIn(page)
+  await page.evaluate((looks) => window.diagramEditor.setLooks(looks), { ...light, fontFamily: 'Georgia' })
+  await expect.poll(() => fontsIn(page)).toEqual(['Georgia'])
+  await page.evaluate((looks) => window.diagramEditor.setLooks(looks), light)
+  await expect.poll(() => fontsIn(page)).toEqual(fonts)
+  expect(fonts[0]).toContain('Arial')
 })
 
 test('the menu for a new message closes with Escape, and not the editor', async ({ page }) => {

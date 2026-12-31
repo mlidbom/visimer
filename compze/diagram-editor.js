@@ -317,6 +317,9 @@
     bar.style.colorScheme = theme === 'dark' ? 'dark' : 'light'
   }
 
+  // Always with fontFamily, as Visimer keeps what it isn't given. Undefined is Mermaid's default.
+  const configOf = ({ theme, fontFamily }) => ({ theme, fontFamily })
+
   window.diagramEditor = {
     open(source, looks) {
       showBackground(looks)
@@ -331,7 +334,7 @@
         editor,
         container: canvas,
         mermaid: Visimer.mermaid,
-        mermaidConfig: { theme: looks.theme, securityLevel: 'strict' },
+        mermaidConfig: { ...configOf(looks), securityLevel: 'strict' },
         panZoom: true,
       })
       view.on('render', ({ ok, error }) => {
@@ -352,7 +355,7 @@
 
     setLooks(looks) {
       showBackground(looks)
-      view.setMermaidConfig({ theme: looks.theme })
+      view.setMermaidConfig(configOf(looks))
     },
 
     setHistory({ canUndo, canRedo }) {
