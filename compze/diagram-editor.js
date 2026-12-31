@@ -333,6 +333,15 @@
     bar.style.colorScheme = theme === 'dark' ? 'dark' : 'light'
   }
 
+  // What is between backticks is code.
+  const partsOf = (error) =>
+    error.split(/`([^`]+)`/).map((text, i) => {
+      if (i % 2 === 0) return text
+      const code = document.createElement('code')
+      code.textContent = text
+      return code
+    })
+
   // Always with fontFamily, as Visimer keeps what it isn't given. Undefined is Mermaid's default.
   const configOf = ({ theme, fontFamily }) => ({ theme, fontFamily })
 
@@ -377,6 +386,13 @@
     setHistory({ canUndo, canRedo }) {
       history = { canUndo, canRedo }
       if (view) refreshBar()
+    },
+
+    setError(error) {
+      const element = document.querySelector('#error')
+      element.parentElement.classList.add('shows-given-errors')
+      element.replaceChildren(...partsOf(error ?? ''))
+      element.hidden = !error
     },
 
     async finishLabel() {

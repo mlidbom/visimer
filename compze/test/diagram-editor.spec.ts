@@ -19,6 +19,7 @@ declare global {
       setSource(source: string): void
       setLooks(looks: Looks): void
       setHistory(history: { canUndo: boolean; canRedo: boolean }): void
+      setError(error: string | null): void
       finishLabel(): Promise<void>
     }
   }
@@ -735,6 +736,35 @@ test("has Mermaid's default fonts when it is given none", async ({ page }) => {
   await page.evaluate((looks) => window.diagramEditor.setLooks(looks), light)
   await expect.poll(() => fontsIn(page)).toEqual(fonts)
   expect(fonts[0]).toContain('Arial')
+})
+
+test('displays the errors of the application, and those of Visimer only until the first of these', async ({ page }) => {
+  await open(page, 'flowchart LR\n  A --> B\n')
+  const setError = (error: string | null) => page.evaluate((error) => window.diagramEditor.setError(error), error)
+  const shown = page.locator('#error')
+  await expect(shown).toBeHidden()
+
+  await page.evaluate(() => window.diagramEditor.setSource('flowchart LR\n  A[a (b)]\n'))
+  await expect.poll(async () => (await drawings(page)).at(-1)!.error).toContain('line 2')
+  const ofVisimer = page.getByText('render error')
+  await expect(ofVisimer).toBeVisible()
+  await expect(shown).toBeHidden()
+
+  await setError('Line 2, column 7: Expected `]`, got `(`; write e.g. `A["<b>a (b)</b>"]`.')
+  await expect(shown).toHaveText('Line 2, column 7: Expected ], got (; write e.g. A["<b>a (b)</b>"].')
+  await expect(shown.locator('code')).toHaveText([']', '(', 'A["<b>a (b)</b>"]'])
+  await expect(ofVisimer).toBeHidden()
+  await expect(drawn(page, 'A')).toBeVisible()
+
+  const { height } = (await shown.boundingBox())!
+  await setError('A word, '.repeat(100))
+  const [error, canvas] = [(await shown.boundingBox())!, (await page.locator('#canvas').boundingBox())!]
+  expect(error.height).toBeGreaterThan(3 * height)
+  expect(error.width).toBeLessThan(0.7 * canvas.width)
+
+  await setError(null)
+  await expect(shown).toBeHidden()
+  await expect(ofVisimer).toBeHidden()
 })
 
 test('the menu for a new message closes with Escape, and not the editor', async ({ page }) => {

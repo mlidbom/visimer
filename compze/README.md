@@ -28,7 +28,7 @@ use your project from depending on it.
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Visimer" Version="2.1.3-compze.1" GeneratePathProperty="true" PrivateAssets="all" />
+  <PackageReference Include="Visimer" Version="2.1.3-compze.3" GeneratePathProperty="true" PrivateAssets="all" />
   <None Include="$(PkgVisimer)/diagram-editor.*;$(PkgVisimer)/visimer.min.js" Link="DiagramEditor/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
 </ItemGroup>
 ```
@@ -52,6 +52,7 @@ The application calls these, as JavaScript in the page:
 | `diagramEditor.setSource(source)` | Shows another source. That alone never leads to an `edited`. But an edit that is still being checked is then made in this source, with an `edited` that has it as `previous`. The edit is dropped when this source is another diagram, or no longer has what the edit changes. |
 | `diagramEditor.setLooks(looks)` | Changes the looks: `{ theme, background, fontFamily }`, where `theme` is one of Mermaid's, `'dark'` or `'default'`, `background` a colour of CSS, and `fontFamily` a list of fonts as in CSS, for all text in the diagram. Without `fontFamily`, the diagram has Mermaid's default fonts. |
 | `diagramEditor.setHistory({ canUndo, canRedo })` | Enables the buttons for undo and redo. Both are disabled before the first call. |
+| `diagramEditor.setError(error)` | Displays the error at the top right of the diagram, until the next call. `null` removes the error. What is between backticks is displayed as code. The error stays when the source changes, so call this after each change, with the new error or `null`. Until the first call, the page displays Visimer's own errors. |
 | `diagramEditor.finishLabel()` | Has what the person is typing in the diagram written, and answers with `finished`. |
 
 The page calls `invokeCSharpAction` with each message, as JSON:
