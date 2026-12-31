@@ -377,7 +377,7 @@ test('adding and naming are two edits', async ({ page }) => {
 })
 
 // The buttons that Visimer itself has for a selected item.
-const besideTheSelected = [
+const besideTheSelected: { name: string; source: string; expected: string; size?: { width: number; height: number }; hasRoom?: boolean }[] = [
   { name: 'Add connected shape', source: 'flowchart LR\n  Aa --> Bb\n', expected: 'flowchart LR\n  Aa --> Bb\n  Aa --> n1[Named]\n' },
   { name: 'Add child (Tab)', source: 'mindmap\n  Root\n    Aa\n    Bb\n', expected: 'mindmap\n  Root\n    Aa\n      Named\n    Bb\n' },
   { name: 'Add sibling (Shift+Enter)', source: 'mindmap\n  Root\n    Aa\n    Bb\n', expected: 'mindmap\n  Root\n    Aa\n    Named\n    Bb\n' },
@@ -385,8 +385,15 @@ const besideTheSelected = [
     name: 'Add task below',
     source: 'gantt\n  dateFormat YYYY-MM-DD\n  Aa :a1, 2026-01-01, 3d\n  Bb :b1, after a1, 2d\n',
     expected: 'gantt\n  dateFormat YYYY-MM-DD\n  Aa :a1, 2026-01-01, 3d\n  Named :3d\n  Bb :b1, after a1, 2d\n',
+    size: { width: 1200, height: 200 },
+    hasRoom: true, // The margin around the drawing is higher than a task.
   },
-  { name: 'Add card below', source: 'kanban\n  Todo\n    c1[Aa]\n    c2[Bb]\n', expected: 'kanban\n  Todo\n    c1[Aa]\n    [Named]\n    c2[Bb]\n' },
+  {
+    name: 'Add card below',
+    source: 'kanban\n  Todo\n    c1[Aa]\n    c2[Bb]\n',
+    expected: 'kanban\n  Todo\n    c1[Aa]\n    [Named]\n    c2[Bb]\n',
+    size: { width: 520, height: 400 },
+  },
   { name: 'Add event', source: 'timeline\n  2020 : Aa\n  2021 : Bb\n', expected: 'timeline\n  2020 : Aa\n       : Named\n  2021 : Bb\n' },
 ]
 
@@ -408,6 +415,59 @@ for (const { name, source, expected } of besideTheSelected)
     expect(new Set(named.map(({ edit }) => edit))).toEqual(new Set([2]))
     expect([added, ...named].map(({ previous }) => previous)).toEqual([source, added.source, ...named.slice(0, -1).map(({ source }) => source)])
   })
+
+for (const { name, source, size = { width: 520, height: 560 }, hasRoom } of besideTheSelected) {
+  test(`${name}: keeps the whole diagram in view when one is added and named`, async ({ page }) => {
+    await page.setViewportSize(size)
+    await open(page, source)
+    const before = await drawingIn(page)
+    expect(before.outside).toBe(0)
+
+    await drawn(page, 'Aa').click()
+    await page.locator('#canvas').getByTitle(name, { exact: true }).click()
+    await page.locator('#canvas [contenteditable="true"]').waitFor()
+    expect((await drawingIn(page)).outside).toBe(0)
+    await page.keyboard.type('WithAVeryLongNameThatNeedsMuchMoreRoomThanTheOthers')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => drawings(page)).toHaveLength(3)
+    const named = await drawingIn(page)
+    expect(named.outside).toBe(0)
+    if (hasRoom) expect(named.zoom).toBeCloseTo(before.zoom, 3)
+    else expect(named.zoom).toBeLessThan(0.99 * before.zoom)
+  })
+
+  test(`${name}: keeps the zoom when one is added while a part of the diagram is in view`, async ({ page }) => {
+    await page.setViewportSize(size)
+    await open(page, source)
+    await drawn(page, 'Aa').click()
+    while (!(await drawingIn(page)).outside) await page.getByTitle('Zoom in').click()
+    const before = await drawingIn(page)
+
+    await page.locator('#canvas').getByTitle(name, { exact: true }).click()
+    await page.locator('#canvas [contenteditable="true"]').waitFor()
+    await page.keyboard.type('Named')
+    await page.keyboard.press('Enter')
+    await expect(drawn(page, 'Named')).toBeVisible()
+    expect((await drawingIn(page)).zoom).toBeCloseTo(before.zoom, 3)
+  })
+}
+
+test('a mindmap that grows fast by Tab and Shift+Enter stays in view as a whole', async ({ page }) => {
+  await page.setViewportSize({ width: 520, height: 560 })
+  await open(page, 'mindmap\n  Root\n    Aa\n    Bb\n')
+  const before = await drawingIn(page)
+  await drawn(page, 'Aa').click()
+  for (const [key, name] of [['Tab', 'First child'], ['Shift+Enter', 'Second child'], ['Shift+Enter', 'Third child'], ['Tab', 'Grandchild']]) {
+    await page.keyboard.press(key)
+    await page.keyboard.type(name)
+    await page.keyboard.press('Enter')
+  }
+  await expect.poll(() => sourceIn(page)).toContain('Grandchild')
+  await page.evaluate(() => window.diagramEditor.finishLabel())
+  await expect(drawn(page, 'Grandchild')).toBeVisible()
+  expect((await drawingIn(page)).outside).toBe(0)
+  expect((await drawingIn(page)).zoom).toBeLessThan(0.99 * before.zoom)
+})
 
 test('a mindmap grows by Tab and Shift+Enter, without waiting for the drawing', async ({ page }) => {
   await open(page, 'mindmap\n  Root\n    Aa\n')

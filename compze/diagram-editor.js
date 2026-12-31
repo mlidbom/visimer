@@ -11,13 +11,22 @@
   let isDrawn = false
   let history = { canUndo: false, canRedo: false }
 
-  // ---------- which changes belong to the same edit ----------
+  // ---------- which changes belong to the same edit, and which add something ----------
 
   // While a person types a label, Visimer writes it at each pause, in one session. It doesn't tell that of a change, so this does.
-  class EditorThatNumbersEdits extends Visimer.MermaidWysiwygEditor {
+  class Editor extends Visimer.MermaidWysiwygEditor {
     #edits = 0
     #edit = 0
     #session = null
+
+    // Visimer's own buttons and keys come here too.
+    dispatch(op, origin) {
+      if (!opsThatAdd.has(op.type)) return super.dispatch(op, origin)
+      const zoomBefore = isWholeInView() ? zoom() : null
+      const result = super.dispatch(op, origin)
+      if (result) keepInViewFrom(zoomBefore)
+      return result
+    }
 
     beginEdit(origin) {
       const session = super.beginEdit(origin)
@@ -101,6 +110,9 @@
     },
   ]
   const typeOfTheDiagram = () => types.find((type) => type.graph(editor.result))
+
+  // Those of the buttons above, and of the ones that Visimer has for adding something beside what is selected, which add boxes too.
+  const opsThatAdd = new Set([...types.flatMap(({ adds }) => adds.map(({ op }) => op.type)), 'li.addItem', 'gantt.addTask'])
 
   let typeInBar = null
   let refreshes = []
@@ -246,15 +258,11 @@
   const change = (op) => onceNothingIsBeingChecked(() => editor.dispatch(op))
 
   let toBeNamed = null
-  const add = (op) =>
-    onceNothingIsBeingChecked(() => {
-      zoomToKeepInView = isWholeInView() ? zoom() : null
-      toBeNamed = editor.dispatch(op)?.created?.[0] ?? null
-    })
+  const add = (op) => onceNothingIsBeingChecked(() => (toBeNamed = editor.dispatch(op)?.created?.[0] ?? null))
   const nameWhatWasAdded = () => {
     const added = toBeNamed
     toBeNamed = null
-    if (!added || !isDrawn) return (zoomToKeepInView = null)
+    if (!added || !isDrawn) return
     // Visimer tells that it has drawn before it's quite done with that.
     queueMicrotask(() => editor.entityExists(added) && view.editEntityLabel(added))
   }
@@ -262,6 +270,11 @@
   // A diagram that is in view as a whole stays so when something is added, and when that gets its name. Visimer itself keeps the zoom, and moves
   // the view to what is typed. Zooming while typing ends this. Null when there is nothing to keep in view.
   let zoomToKeepInView = null
+  let isAdditionDrawn = true
+  const keepInViewFrom = (zoomBefore) => {
+    zoomToKeepInView = zoomBefore
+    isAdditionDrawn = false
+  }
   const drawing = () => canvas.querySelector('.mw-svg-host > svg')
   const zoom = () => drawing()?.getScreenCTM().a ?? 1
   const isWholeInView = () => {
@@ -271,11 +284,13 @@
   const keepInView = () => {
     if (zoomToKeepInView === null) return
     if (Math.abs(zoom() / zoomToKeepInView - 1) < 0.001 && !isWholeInView()) view.fitView()
-    zoomToKeepInView = zoom()
+    // The drawing after that of the addition is the one with its name, and the last one that this is for.
+    zoomToKeepInView = isAdditionDrawn || !isDrawn ? null : zoom()
+    isAdditionDrawn = true
   }
   // When the name was left as it was, nothing is drawn. What the person then does is something else.
   const endOfNaming = () => {
-    if (!openLabel()) zoomToKeepInView = null
+    if (isAdditionDrawn && !openLabel() && !isTyping()) zoomToKeepInView = null
   }
   for (const event of ['pointerdown', 'keydown']) window.addEventListener(event, endOfNaming, { capture: true })
 
@@ -324,7 +339,7 @@
   window.diagramEditor = {
     open(source, looks) {
       showBackground(looks)
-      editor = new EditorThatNumbersEdits({ code: source })
+      editor = new Editor({ code: source })
       let previous = source
       editor.on('change', (change) => {
         if (change.origin !== 'external') tell({ kind: 'edited', source: change.code, previous, edit: editor.numberOfTheEditOf(change) })
