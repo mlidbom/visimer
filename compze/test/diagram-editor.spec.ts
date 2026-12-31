@@ -118,6 +118,13 @@ test('Box: adds one of another shape', async ({ page }) => {
   await expect.poll(() => sourceIn(page)).toBe('flowchart LR\n  A --> B\n  C{Sure?}\n')
 })
 
+// Visimer writes some names at the pause, but doesn't draw before the end.
+const typeALongNameWithAPause = async (page: Page) => {
+  await page.keyboard.type('With')
+  await page.waitForTimeout(500)
+  await page.keyboard.type('AVeryLongNameThatNeedsMuchMoreRoomThanTheOthers')
+}
+
 // How much the drawing is zoomed, and how far it reaches outside the canvas.
 const drawingIn = (page: Page) =>
   page.evaluate(() => {
@@ -149,7 +156,7 @@ for (const { add, source } of [
     expect(added.outside).toBe(0)
     expect(added.zoom).toBeLessThan(0.99 * before.zoom)
 
-    await page.keyboard.type('WithAVeryLongNameThatNeedsMuchMoreRoomThanTheOthers')
+    await typeALongNameWithAPause(page)
     await page.keyboard.press('Enter')
     await expect.poll(async () => (await drawingIn(page)).zoom).toBeLessThan(0.99 * added.zoom)
     expect((await drawingIn(page)).outside).toBe(0)
@@ -427,7 +434,7 @@ for (const { name, source, size = { width: 520, height: 560 }, hasRoom } of besi
     await page.locator('#canvas').getByTitle(name, { exact: true }).click()
     await page.locator('#canvas [contenteditable="true"]').waitFor()
     expect((await drawingIn(page)).outside).toBe(0)
-    await page.keyboard.type('WithAVeryLongNameThatNeedsMuchMoreRoomThanTheOthers')
+    await typeALongNameWithAPause(page)
     await page.keyboard.press('Enter')
     await expect.poll(() => drawings(page)).toHaveLength(3)
     const named = await drawingIn(page)
