@@ -8,6 +8,7 @@ import { matching } from './matching'
 
 async function drawn<T>(renderer: RendererAdapter, code: string, read: (svg: SVGSVGElement) => T) {
   const diagram = await renderer.render(code)
+  await arrivals()
   const host = document.createElement('div')
   host.style.cssText = 'position:fixed;left:-99999px;visibility:hidden;pointer-events:none'
   host.innerHTML = diagram.svg
@@ -91,6 +92,7 @@ interface CanvasOwner {
 export interface WriteOptions {
   current?: () => boolean
   cancel?: () => void
+  interrupted?: () => void
   preview?: () => CanvasPreview
   apply?: () => OpResult | null
   refused?: () => void
@@ -98,12 +100,35 @@ export interface WriteOptions {
   reverted?: () => void
   takingBack?: () => void
   typed?: boolean
+  overdue?: boolean
 }
 
 export type FlushMode = 'leave' | 'destroy'
 
+const TURNS_TO_ARRIVE = 4
+
+export function arrivals() {
+  return new Promise<void>(resolve => {
+    const { port1, port2 } = new MessageChannel()
+    let turns = 0
+    port1.onmessage = () => {
+      if (++turns < TURNS_TO_ARRIVE) return port2.postMessage(null)
+      port1.close()
+      resolve()
+    }
+    port2.postMessage(null)
+  })
+}
+
+const OUTSIDE_CHANGES_AWAITED = 2
+const DRAWING_STEPS_AWAITED = 6
+
 export interface PickedSelection {
   ids: readonly string[] | null
+}
+
+function otherDiagram({ origin, sourceReplaced, idRemap }: ChangeEvent) {
+  return origin === 'external' && sourceReplaced && ![...idRemap.values()].some(Boolean)
 }
 
 const groups = new WeakMap<MermaidWysiwygEditor, CanvasWrites>()
@@ -118,6 +143,7 @@ export class CanvasWrites {
   private gestures: Promise<void> | null = null
   private readonly flushes = new Map<object, Set<(mode: FlushMode) => void>>()
   private readonly wakes = new Set<() => void>()
+  private outsideChanges = 0
   private readonly checked = new Map<string, boolean>()
   private refusals = 0
   private applying: object | null = null
@@ -135,16 +161,15 @@ export class CanvasWrites {
     let previous = editor.result
     editor.on('change', change => {
       if (change.result !== editor.result) return
+      if (otherDiagram(change)) {
+        this.epoch++
+        this.pick = undefined
+      }
       const before = previous
       previous = change.result
       for (const rebase of this.rebases) rebase(before, change)
     })
-    editor.on('external', () => {
-      this.epoch++
-      this.pick = undefined
-      this.tail = null
-      this.gestures = null
-    })
+    editor.on('external', () => { this.outsideChanges++ })
   }
 
   mount(owner: object, canvas: CanvasOwner) {
@@ -214,15 +239,17 @@ export class CanvasWrites {
   }
 
   gesture(drawing: () => Promise<void> | null, action: (current: boolean) => void, move = false) {
-    const previous = this.pending ?? drawing()
+    const previous = this.pending ?? (drawing() && Promise.resolve())
     if (!previous) return action(true)
     const epoch = this.epoch
+    const outsideChanges = this.outsideChanges
     const pending = previous.catch(() => {}).then(async () => {
       if (move && this.epoch === epoch) {
         for (const view of this.renderers.values()) view.discardDraft()
       }
-      while (this.epoch === epoch) {
-        const render = drawing()
+      for (let steps = 0; this.epoch === epoch; steps++) {
+        for (let write = this.tail; write; write = this.tail) await write.catch(() => {})
+        const render = steps < DRAWING_STEPS_AWAITED || this.outsideChanges === outsideChanges ? drawing() : null
         if (!render) break
         await render
       }
@@ -280,6 +307,7 @@ export class CanvasWrites {
     let detached = false
     let done = false
     let reverting = false
+    let outsideChanges = 0
     let wake: (() => void) | undefined
     const current = () => !done && !!this.renderers.get(owner)?.writable() &&
       (detached || !options.current || options.current())
@@ -292,24 +320,36 @@ export class CanvasWrites {
       if (wake) this.wakes.delete(wake)
       wake?.()
     }
+    const abandon = () => {
+      const canvas = this.renderers.get(owner)
+      if (!done && !canvas?.writable()) {
+        this.refusals++
+        if (!options.typed) canvas?.lost(name)
+      }
+      finish()
+    }
     const rebase = (before: ParseResult, change: ChangeEvent) => {
-      if (!current()) return finish()
+      if (!current()) return abandon()
       const next = rebaseEdit(intent.edit, before, change)
       if (!next) {
         finish()
-        this.renderers.get(owner)?.lost(name)
+        this.refusals++
+        if (!otherDiagram(change)) this.renderers.get(owner)?.lost(name)
         return
       }
       intent.edit = next
       detached = true
       wake?.()
+      if (change.origin === 'external' && ++outsideChanges >= OUTSIDE_CHANGES_AWAITED) void arrivals().then(() => now('leave', true))
     }
     const registration = this.editor.stageWrite({
       current,
+      followsExternal: () => !options.typed && current(),
       cancel: reason => {
         finish()
         if (reverting) return
-        this.refusals++
+        if (reason !== 'undo' && options.interrupted) options.interrupted()
+        else this.refusals++
         if (reason === 'undo') {
           this.epoch++
           if (!detached) options.cancel?.()
@@ -327,9 +367,9 @@ export class CanvasWrites {
       if (detached || !options.refused) this.renderers.get(owner)?.lost(name)
       else options.refused()
     }
-    const now = (mode: FlushMode) => {
+    const now = (mode: FlushMode, overdue = false) => {
       const { edit } = intent
-      if (!current() || !options.typed) return
+      if (!current() || (!options.typed && !overdue)) return
       const opening = this.editor.result
       const candidate = !detached && options.preview ? options.preview() : previewEdit(this.editor, edit)
       if (candidate === null) return mode === 'destroy' ? finish() : undefined
@@ -372,7 +412,8 @@ export class CanvasWrites {
         reverting = false
         if (taken) {
           this.refusals++
-          options.reverted?.()
+          if (options.reverted) options.reverted()
+          else this.renderers.get(owner)?.lost(name)
         }
         else if (writtenWords(code, result.edits).every(words => holdsWord(this.editor.code, words))) this.renderers.get(owner)?.undrawable(name)
       }))
@@ -382,7 +423,10 @@ export class CanvasWrites {
     owned.add(now)
     return this.enqueue(async () => {
       try {
-        while (current()) {
+        if (options.overdue) await arrivals()
+        for (let first = true; current(); first = false) {
+          if (!first) await arrivals()
+          if (!current()) return
           const opening = this.editor.result
           const { edit } = intent
           const candidate = !detached && options.preview ? options.preview() : previewEdit(this.editor, edit)
@@ -398,12 +442,20 @@ export class CanvasWrites {
             if (wake) this.wakes.delete(wake)
             const interrupted = new Promise<null>(resolve => { wake = () => resolve(null) })
             this.wakes.add(wake!)
-            const checks = await Promise.race([interrupted, this.validate(owner, candidate, opening, current, 'ids' in edit ? edit.ids : null)])
+            const live = () => current() && opening === this.editor.result
+            const checks = await Promise.race([interrupted, this.validate(owner, candidate, opening, live, 'ids' in edit ? edit.ids : null)])
             if (!current()) return
             if (!checks || checks.includes('skipped') || opening !== this.editor.result || version !== this.version) continue
-            if (!checks.includes('error')) this.remember(code, !checks.includes(false))
-            if (checks.includes(false) || checks.includes('error')) return refuse()
+            if (checks.includes('error')) return refuse()
+            if (checks.includes(false)) {
+              this.remember(code, false)
+              return refuse()
+            }
             limited = checks.includes('limited')
+            await arrivals()
+            if (!current()) return
+            if (opening !== this.editor.result || version !== this.version) continue
+            this.remember(code, true)
           }
           const result = registration.publish(() => this.causing(owner, () => this.editor.isolateListeners(() => {
             finish()
@@ -417,7 +469,7 @@ export class CanvasWrites {
           return
         }
       } finally {
-        finish()
+        abandon()
       }
     })
   }
@@ -466,6 +518,7 @@ export class CanvasWrites {
     })
     if (!texts) return null
     this.keepTexts(view, opening.code, texts)
+    await arrivals()
     return { texts, editing: false }
   }
 

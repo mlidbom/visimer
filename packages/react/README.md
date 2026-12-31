@@ -30,7 +30,27 @@ If the parent passes back an older reported value after a newer one, the
 component waits until 2 s after its last change and then applies the value the
 parent still holds. Any other `code`, including a value the parent already
 passed back, is an outside change, applied at once like
-`editor.setCode(code, 'external')`.
+`editor.setCode(code, 'external')`. Undo on the canvas doesn't take such changes
+back, so give your own text field its own undo. Each one clears Redo on the
+canvas.
+
+`onCodeChange` reports the whole source, built on the text the canvas has at
+that moment. If a collaborator's change is still waiting for React to render,
+the reported source lacks it, and storing that source undoes the change. In an
+app with live collaboration, give each incoming change to the editor before you
+update your state:
+
+```tsx
+const editorRef = useRef<MermaidWysiwygEditor | null>(null)
+
+function onRemoteCode(next: string) {
+  editorRef.current?.setCode(next, 'external')
+  setCode(next)
+}
+
+<MermaidWysiwyg code={code} mermaid={mermaid} onCodeChange={setCode}
+  onReady={editor => { editorRef.current = editor }} />
+```
 
 When React removes the component, the label text still being typed is reported
 during that commit: before any `useEffect` cleanup and any effect of the new
@@ -84,12 +104,16 @@ typing a label.
 
 ## Read-only viewer
 
-Render a Mermaid diagram without editing affordances, with fit-to-canvas, drag-pan
-and pinch or ctrl-wheel zoom:
+Render a Mermaid diagram without editing controls and fit it to the canvas:
 
 ```tsx
 <MermaidWysiwyg code={code} mermaid={mermaid} readOnly panZoom />
 ```
+
+Scrolling over the diagram moves the page. Choose **Pan & zoom** or drag the
+background to pan with the trackpad. Pinch or use Ctrl+wheel to zoom. On a
+phone, tap the diagram to expand it, then drag or pinch. Choose **Done** to
+return to the page.
 
 ## In a markdown editor
 

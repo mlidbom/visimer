@@ -91,7 +91,11 @@ export function DiagramEditor() {
 
 ### Use as a read-only viewer
 
-The same canvas renders a diagram without editing affordances. `panZoom` fits the diagram on load and adds drag-pan, pinch and ctrl-wheel zoom with corner controls. Canvas edits, Undo and Redo preserve zoom. Each canvas pans only as needed to reveal the target or keep a previously fitting diagram in view. Escape restores the opening view. In Fit mode the canvas refits after each code-pane or API change. Panning or zooming keeps that view’s camera across source changes unless the entire diagram would be off-screen. Choose **Fit diagram** to resume automatic fitting.
+The same canvas renders a diagram without editing controls. With `panZoom`, scrolling over an embedded diagram moves the page. Choose **Pan & zoom** or drag the background to explore it in place. Swipe on a trackpad to pan and pinch to zoom. On a phone, tap anywhere on the diagram to expand it, then drag or pinch. **Done** returns to the page.
+
+While exploring, use the arrow keys to pan, `+` and `-` to zoom, and `0` to fit. Zoom past Fit to see an overview. Click a spot in it to center the view there. Escape exits navigation and keeps the current view on desktop.
+
+The diagram fits its canvas on load. Canvas edits, Undo and Redo preserve zoom. Each canvas pans only as needed to reveal the target or keep a previously fitting diagram in view. In Fit mode the canvas refits after each code-pane or API change. Panning or zooming keeps that view’s camera across source changes unless the entire diagram would be off-screen. Choose **Fit diagram** to resume automatic fitting.
 
 ```tsx
 <MermaidWysiwyg code={code} mermaid={mermaid} readOnly panZoom />
@@ -105,7 +109,7 @@ Markdown editors built on Tiptap, ProseMirror, Milkdown, BlockNote or Lexical us
 
 1. In the code block's node view (or decorator), create a `MermaidWysiwygEditor` from the block's text and mount a `MermaidCanvasView` into an element of the node view's DOM marked `contenteditable="false"`, so the canvas and its label editors are not part of the surrounding editable document.
 2. On the editor's `change` event, write the new `code` back into the block with a transaction that replaces the block's text. Skip events whose `origin` is `'external'`: those came from step 3, and writing them back would echo the host's own change.
-3. When the block's text changes from outside (typing in the code view, undo, collaboration), call `editor.setCode(text, 'external')` so the canvas follows.
+3. When the block's text changes from outside (typing in the code view, undo, collaboration), call `editor.setCode(text, 'external')` so the canvas follows. Call it as soon as the text changes, not after your framework's next render: a canvas edit written in between is built on the old text, and step 2 would write that over the outside change.
 
 ```ts
 const offChange = editor.on('change', ({ code, origin }) => {
@@ -118,7 +122,7 @@ onBlockTextChanged((text) => {
 })
 ```
 
-4. Send undo and redo pressed on the canvas (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z, Ctrl+Y) to your editor's own history, as `@visimer/tiptap` does. Host and collaborator changes reach Visimer through step 3, so Visimer's own undo would revert them and step 2 would write that back into the document. Listen on the element you mounted the canvas into (`host` below), in the capture phase so the canvas never sees the keys, and leave the keys alone only while a label inside the canvas is being edited. Check that the text field is inside `host`: the editor around it is itself `contenteditable`. While the diagram or the editor is read-only, swallow the keys without running a command, so a view-only diagram cannot undo the document. Wait for `view.whenWritesSettle()` before you undo: a canvas edit normally reaches the document only after its drawing is checked, and an undo that runs first takes back an older change instead. Undo only when it resolves to `true`. `false` means the check refused an edit or a host replacement cancelled one, so the edit was not written and there is nothing of it to undo.
+4. Send undo and redo pressed on the canvas (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z, Ctrl+Y) to your editor's own history, as `@visimer/tiptap` does. Host and collaborator changes reach Visimer through step 3 and are never undo steps of the canvas, so Visimer's own undo covers only edits made on it. Listen on the element you mounted the canvas into (`host` below), in the capture phase so the canvas never sees the keys, and leave the keys alone only while a label inside the canvas is being edited. Check that the text field is inside `host`: the editor around it is itself `contenteditable`. While the diagram or the editor is read-only, swallow the keys without running a command, so a view-only diagram cannot undo the document. Wait for `view.whenWritesSettle()` before you undo: a canvas edit normally reaches the document only after its drawing is checked, and an undo that runs first takes back an older change instead. Undo only when it resolves to `true`. `false` means the check refused an edit or a host replacement cancelled one, so the edit was not written and there is nothing of it to undo.
 
 ```ts
 const onHistoryKey = (event: KeyboardEvent) => {
@@ -198,6 +202,8 @@ We built Visimer for [OpenKnowledge](https://openknowledge.ai/), our desktop mar
 
 - **Type right on the boxes**: double-click any label and edit in place; nodes grow with your text
 - **Wire things up on the canvas**: Alt-drag (or use the connect tool) to draw edges between nodes, states, classes, and entities, and add sequence messages from lifeline plus buttons
+- **Add what comes next**: a connected shape, a Gantt task, a kanban card, a timeline event or a mindmap node, from the toolbar of the selected item
+- **Grow a mindmap from the keyboard**: press Tab for a child or Shift+Enter for a sibling, type, and press Tab again; Escape first closes an open name and then lets go of the node, so that Tab leaves the diagram
 - **Drag to reorder** sequence arrows so their lines reorder in the source
 - **Popovers where you need them**: swap shapes, arrows, colors, cardinalities, fragments, and notes without digging through docs
 - **One ⌘Z for everything**: canvas and code share undo history
@@ -235,6 +241,8 @@ We built Visimer for [OpenKnowledge](https://openknowledge.ai/), our desktop mar
 | [zenuml](https://mermaid.js.org/syntax/zenuml.html) | ✅ | ❌ | ❌ |
 
 **Item editing** is select, edit in place, add, and delete; **structural editing** adds connect, reorder, and restyle. Every type round-trips losslessly, and every editable type syncs selection between code and canvas.
+
+Give each flowchart statement its own line to edit it on the canvas. On a line with several, such as `C --> D; E --> F`, shapes and connections are drawn but can't be edited, and Visimer refuses an edit elsewhere that could change the wrong connection.
 
 ZenUML is view-only. Mermaid 13 draws it by itself. Mermaid 11 and 12 need [`@mermaid-js/mermaid-zenuml`](https://www.npmjs.com/package/@mermaid-js/mermaid-zenuml), registered with `mermaid.registerExternalDiagrams`; Mermaid 12 needs its version 1.0.1 or later. Pele does not draw ZenUML.
 

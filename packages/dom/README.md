@@ -39,8 +39,10 @@ Canvas edits are asynchronous. Every view sharing the editor checks the proposed
 source with its renderer before the editor publishes a change. For a label edit
 each view also checks that the target draws the text entered, allowing line
 wrapping and renderer truncation marked by an ellipsis. A rejection leaves
-the source and undo history unchanged. Only text in a label that the person
-leaves is written first and checked right after; the next section says when.
+the source and undo history unchanged. Two kinds of edits are written first and
+checked right after: text in a label that the person leaves, as the next section
+says, and an edit that outside changes overtook while it waited: two of them, or
+one for a label that has waited for a second.
 
 ### History and host updates
 
@@ -51,6 +53,12 @@ transaction. Redo of that cancellation submits the edit for validation again;
 `true` means submitted, not guaranteed to pass. Listen for `change` for writes
 and `historyChange` for updates to `canUndo` and `canRedo` without a write.
 
+A change set with `editor.setCode(text, 'external')` is never an undo step, also
+when it is the same person typing in the host's own text field. Undo steps made
+on the canvas are moved past it, and it clears Redo. A step is dropped, with the
+steps before it, when the change touches its text or a word it altered. A
+change counts from its first to its last altered character.
+
 Redo during validation returns `false`: acceptance clears the old redo stack;
 refusal leaves it available for a later Redo.
 
@@ -58,17 +66,23 @@ Other editor mutations operate on committed source immediately. A pending
 canvas edit follows its target through the change and is validated again.
 If the target is gone or validation fails, the canvas names the discarded edit.
 Use `editor.setCode(text, 'external')` for an authoritative replacement, such as
-a collaborator's revision. It wins immediately over pending and queued work.
+a collaborator's revision. The new source applies at once. A canvas edit that
+is still being checked is made again on the new source, unless that is a
+different diagram. If what it edits is gone, the canvas names the discarded edit.
 A label being typed stays open when the replacement leaves that label's text
 and element unchanged: typing continues on the new source, and text already
-written stays as its own undo step. Otherwise the canvas reports the lost text.
+written stays as its own undo step. Otherwise the canvas reports the lost text
+and clears the selection, so that a Backspace meant for the text deletes nothing.
+A click or drag under way continues when the replacement leaves its item
+unchanged. Otherwise the canvas cancels it with a notice, also when a drag is
+released before Pele has redrawn.
 
 `view.whenWritesSettle(): Promise<boolean>` is optional. Use it for **host-owned
 history** or when a host operation must depend on the outcome of a canvas edit
 (for example, computing raw edit offsets). It waits for submitted work shared
 by views of that editor, not the next paint or text still being typed. It
 resolves to `true` when every edit that was waiting at the call was written,
-and to `false` when the check refused one or a host replacement cancelled one.
+and to `false` when the check refused one or a change removed what one edits.
 
 ```ts
 async function undoInHost() {
@@ -85,13 +99,14 @@ leaving by keyboard, a window blur and `pagehide` write it and keep the label
 open. Text that the check has already refused is not written, and
 `view.destroy()` and an unmount discard it.
 
-Text that was not drawn yet is checked right after it is written, so a host
-that saves on every `change` can briefly hold text the diagram cannot draw:
+An edit that was written first is checked right after, so a host that saves on
+every `change` can briefly hold a source the diagram cannot draw:
 
 - **Refused while the write is still the newest step in history:** the canvas
-  takes the write back and reopens the draft. The host sees a second `change`,
+  takes the write back and reopens the draft of a label. The host sees a second `change`,
   back to the text before that write, which can be text the same label saved
-  earlier. In a history the host owns, that is a step like any other: undoing
+  earlier. If an outside change came in between, the label goes back to the text
+  it had when it was opened. In a history the host owns, that is a step like any other: undoing
   it brings the refused text back.
 - **Refused after something else reached history** (a change on top of it, an
   Undo or a Redo): nothing changes, and an open label stays as it is. While the
@@ -109,8 +124,16 @@ typed text and the caret stay on top of neighbouring shapes, over a background
 in the label's own fill, and the view follows the caret.
 
 As a viewer, pass `readOnly: true` (toggle later with `view.setReadOnly(false)`) and
-`panZoom: true` for drag-pan and zoom with corner controls. The canvas fits the
-diagram when it loads. Editing keeps the current zoom, including when you press
+`panZoom: true` for navigation. Drag the background or choose **Pan & zoom** to
+pan with the trackpad or arrow keys. Pinch or press `+` or `-` to zoom. When
+zoomed past Fit, click the overview to center the view there. Press `0` to
+fit or Escape to leave navigation.
+
+On touch screens with a coarse primary pointer and a shorter side of 640 CSS
+pixels or less, a swipe scrolls the page and a tap expands the diagram.
+Drag with one finger and pinch with two. Choose **Done** to return to the page.
+
+The canvas fits the diagram when it loads. Editing keeps the current zoom, including when you press
 Enter. The canvas pans just enough to reveal the edited element, or the caret if
 the element is larger than the canvas. You can pan or zoom without closing the
 editor. Escape restores the zoom and pan from when editing began. Undo and
