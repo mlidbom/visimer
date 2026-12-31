@@ -45,7 +45,7 @@ The application calls these, as JavaScript in the page:
 | Call | What it does |
 |---|---|
 | `diagramEditor.open(source, looks)` | Shows the diagram. Call it once for each `loaded`, before the others. |
-| `diagramEditor.setSource(source)` | Shows another source. It wins over an edit that is still being checked, and never leads to an `edited`. |
+| `diagramEditor.setSource(source)` | Shows another source. That alone never leads to an `edited`. But an edit that is still being checked is then made in this source, with an `edited` that has it as `previous`. The edit is dropped when this source is another diagram, or no longer has what the edit changes. |
 | `diagramEditor.setLooks(looks)` | Changes the looks: `{ theme, background }`, where `theme` is one of Mermaid's, `'dark'` or `'default'`, and `background` a colour of CSS. |
 | `diagramEditor.setHistory({ canUndo, canRedo })` | Enables the buttons for undo and redo. Both are disabled before the first call. |
 | `diagramEditor.finishLabel()` | Has what the person is typing in the diagram written, and answers with `finished`. |
@@ -57,7 +57,7 @@ The page calls `invokeCSharpAction` with each message, as JSON:
 | `{ kind: 'loaded' }` | The page is ready for `open`. It comes again when the page is loaded again. |
 | `{ kind: 'edited', source, previous, edit }` | The person has changed the diagram. `previous` is the source that the change was made in: ignore the message when the application has another one by now, as that is on its way to the page. `edit` is a number. Messages in a row with the same number are one step to undo. |
 | `{ kind: 'drawn', error }` | The source has been drawn, or can't be. `error` is null, or says why. The last drawing then stays. |
-| `{ kind: 'finished', isWritten }` | The answer to `finishLabel`, after any `edited` that it led to. When `isWritten` is false, the text can't be used. The label stays open, and says so. |
+| `{ kind: 'finished', isWritten }` | The answer to `finishLabel`, after any `edited` that it led to. When `isWritten` is false, the text can't be used, and the label stays open and says so. It's also false when `setSource` has just changed or removed what the person was typing in. That label is closed. |
 | `{ kind: 'undo' }`, `{ kind: 'redo' }` | The person wants that, by button or by key. |
 | `{ kind: 'accept' }`, `{ kind: 'cancel' }` | The person has pressed Ctrl+Enter, or Escape with nothing left in the editor to go back from. |
 

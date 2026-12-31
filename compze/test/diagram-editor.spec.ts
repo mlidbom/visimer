@@ -375,6 +375,73 @@ test('adding and naming are two edits', async ({ page }) => {
   expect(new Set(numbers).size).toBe(2)
 })
 
+// The buttons that Visimer itself has for a selected item.
+const besideTheSelected = [
+  { name: 'Add connected shape', source: 'flowchart LR\n  Aa --> Bb\n', expected: 'flowchart LR\n  Aa --> Bb\n  Aa --> n1[Named]\n' },
+  { name: 'Add child (Tab)', source: 'mindmap\n  Root\n    Aa\n    Bb\n', expected: 'mindmap\n  Root\n    Aa\n      Named\n    Bb\n' },
+  { name: 'Add sibling (Shift+Enter)', source: 'mindmap\n  Root\n    Aa\n    Bb\n', expected: 'mindmap\n  Root\n    Aa\n    Named\n    Bb\n' },
+  {
+    name: 'Add task below',
+    source: 'gantt\n  dateFormat YYYY-MM-DD\n  Aa :a1, 2026-01-01, 3d\n  Bb :b1, after a1, 2d\n',
+    expected: 'gantt\n  dateFormat YYYY-MM-DD\n  Aa :a1, 2026-01-01, 3d\n  Named :3d\n  Bb :b1, after a1, 2d\n',
+  },
+  { name: 'Add card below', source: 'kanban\n  Todo\n    c1[Aa]\n    c2[Bb]\n', expected: 'kanban\n  Todo\n    c1[Aa]\n    [Named]\n    c2[Bb]\n' },
+  { name: 'Add event', source: 'timeline\n  2020 : Aa\n  2021 : Bb\n', expected: 'timeline\n  2020 : Aa\n       : Named\n  2021 : Bb\n' },
+]
+
+for (const { name, source, expected } of besideTheSelected)
+  test(`${name}: adding and naming are two edits`, async ({ page }) => {
+    await open(page, source)
+    await drawn(page, 'Aa').click()
+    await page.locator('#canvas').getByTitle(name, { exact: true }).click()
+    await page.locator('#canvas [contenteditable="true"]').waitFor()
+    await page.keyboard.type('Na')
+    await page.waitForTimeout(500)
+    await page.keyboard.type('med')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => sourceIn(page)).toBe(expected)
+    await expect(drawn(page, 'Named')).toBeVisible()
+
+    const [added, ...named] = await edits(page)
+    expect(added.edit).toBe(1)
+    expect(new Set(named.map(({ edit }) => edit))).toEqual(new Set([2]))
+    expect([added, ...named].map(({ previous }) => previous)).toEqual([source, added.source, ...named.slice(0, -1).map(({ source }) => source)])
+  })
+
+test('a mindmap grows by Tab and Shift+Enter, without waiting for the drawing', async ({ page }) => {
+  await open(page, 'mindmap\n  Root\n    Aa\n')
+  await drawn(page, 'Aa').click()
+  await page.keyboard.press('Tab')
+  await page.keyboard.type('One')
+  await page.keyboard.press('Tab')
+  await page.keyboard.type('Two')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Shift+Enter')
+  await page.keyboard.type('Three')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => sourceIn(page)).toBe('mindmap\n  Root\n    Aa\n      One\n        Two\n        Three\n')
+  expect((await edits(page)).map(({ edit }) => edit)).toEqual([1, 2, 3, 4, 5, 6])
+})
+
+test('Undo takes in the name of what Tab has just added first', async ({ page }) => {
+  await open(page, 'mindmap\n  Root\n    Aa\n')
+  await page.evaluate(() => window.diagramEditor.setHistory({ canUndo: true, canRedo: false }))
+  await drawn(page, 'Aa').click()
+  await page.keyboard.press('Tab')
+  await page.keyboard.type('One')
+  await button(page, 'Undo (Ctrl+Z)').click()
+  await expect.poll(() => kinds(page, 'edited', 'undo')).toEqual(['edited', 'edited', 'undo'])
+  expect(await sourceIn(page)).toBe('mindmap\n  Root\n    Aa\n      One\n')
+})
+
+test('an arrow between a box outside a group and one inside it leaves both where they are', async ({ page }) => {
+  const source = 'flowchart LR\n  Out[Outside]\n  subgraph G[Group]\n    In[Inside] --> Oth[Other]\n  end\n'
+  await open(page, source)
+  await button(page, 'Connect').click()
+  await drag(page, drawn(page, 'Outside'), drawn(page, 'Inside'))
+  await expect.poll(() => sourceIn(page)).toBe(source + '  Out --> In\n')
+})
+
 test('Escape takes back what was typed, as the same edit', async ({ page }) => {
   const source = 'flowchart LR\n  A[Old] --> B\n'
   await open(page, source)
@@ -387,25 +454,63 @@ test('Escape takes back what was typed, as the same edit', async ({ page }) => {
   expect(await kinds(page, 'cancel')).toEqual([])
 })
 
-test('the source that the application sets wins over an edit that is being checked', async ({ page }) => {
-  await open(page, 'flowchart LR\n  A --> B\n')
-  // Visimer checks a deletion before it writes it.
-  const deleteWhatIsSelected = (setMeanwhile?: string) =>
-    page.evaluate((source) => {
-      document.querySelector('#canvas')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }))
-      if (source) window.diagramEditor.setSource(source)
-      return window.diagramEditor.finishLabel()
-    }, setMeanwhile)
+// Visimer checks a deletion before it writes it.
+const deleteWhatIsSelected = (page: Page, setMeanwhile?: string) =>
+  page.evaluate((source) => {
+    document.querySelector('#canvas')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }))
+    if (source) window.diagramEditor.setSource(source)
+    return window.diagramEditor.finishLabel()
+  }, setMeanwhile)
 
+test('another diagram that the application sets wins over an edit that is being checked', async ({ page }) => {
+  await open(page, 'flowchart LR\n  A --> B\n')
   await drawn(page, 'A').click()
-  await deleteWhatIsSelected('flowchart LR\n  C --> D\n')
+  await deleteWhatIsSelected(page, 'flowchart LR\n  C --> D\n')
   await expect(drawn(page, 'D')).toBeVisible()
   expect(await edits(page)).toEqual([])
 
   await drawn(page, 'C').click()
-  await deleteWhatIsSelected()
+  await deleteWhatIsSelected(page)
   expect(await edits(page)).toMatchObject([{ source: 'flowchart LR\n  D\n', previous: 'flowchart LR\n  C --> D\n' }])
 })
+
+test('an edit that is being checked is made in the source that the application sets', async ({ page }) => {
+  await open(page, 'flowchart LR\n  A --> B\n  B --> C\n')
+  const set = 'flowchart LR\n  A --> B\n  B --> C\n  C --> D\n'
+  await drawn(page, 'A').click()
+  await deleteWhatIsSelected(page, set)
+  expect(await edits(page)).toEqual([{ kind: 'edited', source: 'flowchart LR\n  B --> C\n  C --> D\n', previous: set, edit: 1 }])
+  await expect(drawn(page, 'D')).toBeVisible()
+  await expect(drawn(page, 'A')).toHaveCount(0)
+})
+
+test('an edit is dropped when the source that the application sets no longer has what it changes', async ({ page }) => {
+  await open(page, 'flowchart LR\n  A --> B\n  B --> C\n')
+  await drawn(page, 'A').click()
+  await deleteWhatIsSelected(page, 'flowchart LR\n  B --> C\n  C --> D\n')
+  await expect(drawn(page, 'D')).toBeVisible()
+  expect(await edits(page)).toEqual([])
+})
+
+for (const { name, set, isWritten } of [
+  { name: 'goes on in', set: 'flowchart LR\n  A[Old] --> B\n  B --> C\n  C --> D\n', isWritten: true },
+  { name: 'ends without a change when it was removed in', set: 'flowchart LR\n  B --> C\n  C --> D\n', isWritten: false },
+])
+  test(`what is being typed ${name} the source that the application sets`, async ({ page }) => {
+    await open(page, 'flowchart LR\n  A[Old] --> B\n  B --> C\n')
+    await drawn(page, 'Old').dblclick()
+    await page.keyboard.type('New')
+    await page.evaluate((source) => {
+      const finished = window.diagramEditor.finishLabel()
+      window.diagramEditor.setSource(source)
+      return finished
+    }, set)
+    expect((await messages(page)).filter(({ kind }) => ['edited', 'finished'].includes(kind))).toEqual([
+      ...(isWritten ? [{ kind: 'edited', source: set.replace('Old', 'New'), previous: set, edit: 1 }] : []),
+      { kind: 'finished', isWritten },
+    ])
+    await expect(page.locator('#canvas [contenteditable="true"]')).toHaveCount(0)
+  })
 
 test('tells once for each time it is asked that the label is finished', async ({ page }) => {
   await open(page, 'flowchart LR\n  A[Old] --> B\n')
@@ -455,6 +560,62 @@ test('Escape goes back one step at a time, and asks for Cancel last', async ({ p
   await expect(page.locator('.mw-popover')).toBeHidden()
   expect(await kinds(page, 'cancel')).toEqual([])
   await escape()
+  expect(await kinds(page, 'cancel')).toEqual(['cancel'])
+})
+
+for (const { name, begin } of [
+  { name: 'its button', begin: (page: Page) => page.getByTitle('Pan & zoom').click() },
+  {
+    name: 'dragging the background',
+    begin: async (page: Page) => {
+      await page.mouse.move(200, 900)
+      await page.mouse.down()
+      await page.mouse.move(300, 850, { steps: 5 })
+      await page.mouse.up()
+    },
+  },
+])
+  test(`Escape ends Pan & zoom, begun by ${name}, before it asks for Cancel`, async ({ page }) => {
+    await open(page, 'flowchart LR\n  A[Old] --> B\n')
+    await begin(page)
+    await expect(page.locator('#canvas')).toHaveClass(/mw-exploring/)
+    // A name that is open closes first.
+    await drawn(page, 'Old').dblclick()
+    await expect(page.locator('#canvas [contenteditable="true"]')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('#canvas [contenteditable="true"]')).toHaveCount(0)
+    await expect(page.locator('#canvas')).toHaveClass(/mw-exploring/)
+    await page.keyboard.press('Escape')
+    await expect(page.locator('#canvas')).not.toHaveClass(/mw-exploring/)
+
+    await begin(page)
+    await expect(page.locator('#canvas')).toHaveClass(/mw-exploring/)
+    await page.keyboard.press('Escape')
+    await expect(page.locator('#canvas')).not.toHaveClass(/mw-exploring/)
+    expect(await kinds(page, 'cancel')).toEqual([])
+    await page.keyboard.press('Escape')
+    expect(await kinds(page, 'cancel')).toEqual(['cancel'])
+  })
+
+test('Escape goes back from the name of what Tab added, from its buttons and from the selection, one at a time', async ({ page }) => {
+  await open(page, 'mindmap\n  Root\n    Aa\n')
+  const selected = page.locator('.mw-svg-host .mw-selected').first()
+  await drawn(page, 'Aa').click()
+  await page.keyboard.press('Tab')
+  await page.locator('#canvas [contenteditable="true"]').waitFor()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#canvas [contenteditable="true"]')).toHaveCount(0)
+  await expect(page.locator('.mw-popover')).toBeVisible()
+
+  await page.keyboard.press('Alt+F10')
+  await expect(page.locator('.mw-popover button').first()).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#canvas')).toBeFocused()
+  await expect(selected).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(selected).toHaveCount(0)
+  expect(await kinds(page, 'cancel')).toEqual([])
+  await page.keyboard.press('Escape')
   expect(await kinds(page, 'cancel')).toEqual(['cancel'])
 })
 

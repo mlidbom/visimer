@@ -293,6 +293,7 @@
     // It goes back one step. Out of the editor is the last one.
     if (bar.querySelector(':popover-open') || canvas.querySelector('.mw-plus-menu')) return null
     if (view.currentTool === 'connect') return () => view.setTool('select')
+    if (canvas.classList.contains('mw-exploring')) return null // Pan & zoom, which begins with dragging the background too.
     if (editor.selection.length) return null
     return () => tell({ kind: 'cancel' })
   }
