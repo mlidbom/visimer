@@ -1,7 +1,7 @@
-// Makes the files of our NuGet package, in compze/dist: visimer.min.js, THIRD-PARTY-NOTICES.md with the licences of all that is in it, and the
-// two of the finished editor, which are copied as they are.
+// Makes the files of our NuGet package, in compze/dist: visimer.min.js, the folder mermaid with Mermaid alone, split into parts,
+// THIRD-PARTY-NOTICES.md with the licences of all that is in them, and the two of the finished editor, which are copied as they are.
 import { build } from 'esbuild'
-import { copyFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -9,34 +9,52 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'compze/dist')
 const read = (path) => readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n')
 
-const { metafile } = await build({
-  absWorkingDir: root,
+const shared = { absWorkingDir: root, bundle: true, minify: true, legalComments: 'eof', metafile: true }
+const visimer = await build({
+  ...shared,
   entryPoints: ['compze/visimer.js'],
   outfile: 'compze/dist/visimer.min.js',
-  bundle: true,
-  minify: true,
   format: 'iife',
   globalName: 'Visimer',
-  legalComments: 'eof',
-  metafile: true,
   logLevel: 'info',
+})
+// The names of the parts change with what is in them, so those of an earlier build would stay.
+rmSync(join(dist, 'mermaid'), { recursive: true, force: true })
+const mermaid = await build({
+  ...shared,
+  entryPoints: ['compze/mermaid.js'],
+  outdir: 'compze/dist/mermaid',
+  format: 'esm',
+  splitting: true,
+  logLevel: 'warning',
 })
 for (const file of ['diagram-editor.html', 'diagram-editor.js']) copyFileSync(join(root, 'compze', file), join(dist, file))
 
-const inputs = Object.entries(metafile.outputs['compze/dist/visimer.min.js'].inputs)
-  .filter(([, { bytesInOutput }]) => bytesInOutput > 0)
-  .map(([path]) => path)
+const inputsOf = ({ metafile }) =>
+  new Set(
+    Object.values(metafile.outputs).flatMap(({ inputs }) =>
+      Object.entries(inputs)
+        .filter(([, { bytesInOutput }]) => bytesInOutput > 0)
+        .map(([path]) => path),
+    ),
+  )
 
-// esbuild keeps only the notices marked as such, with /*! or @license. These are the others, which stay in the file too.
-const notices = new Set()
-for (const path of inputs) {
-  for (const [comment] of read(path).matchAll(/\/\*(?!!)[\s\S]*?\*\//g)) {
-    if (/copyright/i.test(comment) && !/@license|@preserve/.test(comment)) {
-      notices.add(`${path.replace(/^.*node_modules\//, '')}:\n${comment.slice(2, -2)}`)
+// esbuild keeps only the notices marked as such, with /*! or @license. These are the others, which stay in the files too.
+const addNotices = (file, inputs) => {
+  const notices = new Set()
+  for (const path of inputs) {
+    for (const [comment] of read(path).matchAll(/\/\*(?!!)[\s\S]*?\*\//g)) {
+      if (/copyright/i.test(comment) && !/@license|@preserve/.test(comment)) {
+        notices.add(`${path.replace(/^.*node_modules\//, '')}:\n${comment.slice(2, -2)}`)
+      }
     }
   }
+  writeFileSync(join(dist, file), `/*!\n${[...notices].join('\n')}\n*/\n`, { flag: 'a' })
 }
-writeFileSync(join(dist, 'visimer.min.js'), `/*!\n${[...notices].join('\n')}\n*/\n`, { flag: 'a' })
+addNotices('visimer.min.js', inputsOf(visimer))
+addNotices('mermaid/mermaid.js', inputsOf(mermaid))
+
+const inputs = new Set([...inputsOf(visimer), ...inputsOf(mermaid)])
 
 const packages = new Map()
 for (const path of inputs) {
@@ -74,8 +92,8 @@ writeFileSync(
   join(dist, 'THIRD-PARTY-NOTICES.md'),
   `# Third-party notices
 
-\`visimer.min.js\` is built from [our fork](https://github.com/mlidbom/visimer) of [Visimer](https://github.com/inkeep/visimer), and holds the
-following projects.
+\`visimer.min.js\` and the files in \`mermaid\` are built from [our fork](https://github.com/mlidbom/visimer) of
+[Visimer](https://github.com/inkeep/visimer), and hold the following projects.
 
 ## Visimer
 

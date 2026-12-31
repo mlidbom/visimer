@@ -5,7 +5,7 @@
     <PackageId>Visimer</PackageId>
     <Version>0.0.0-local</Version>
     <Authors>Inkeep</Authors>
-    <Description>Visimer, the visual editor for Mermaid diagrams, and Mermaid itself, in one JavaScript file that needs neither Node, npm nor a network. Built from our fork, https://github.com/mlidbom/visimer, and not by Visimer's makers.</Description>
+    <Description>Visimer, the visual editor for Mermaid diagrams, and Mermaid itself, in JavaScript files that need neither Node, npm nor a network. Built from our fork, https://github.com/mlidbom/visimer, and not by Visimer's makers.</Description>
     <PackageLicenseExpression>MIT AND BSD-3-Clause AND ISC</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageProjectUrl>https://github.com/mlidbom/visimer</PackageProjectUrl>
@@ -18,5 +18,6 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="README.md;dist/visimer.min.js;dist/diagram-editor.html;dist/diagram-editor.js;dist/THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
+    <None Include="dist/mermaid/*.js" Pack="true" PackagePath="/mermaid/" />
   </ItemGroup>
 </Project>

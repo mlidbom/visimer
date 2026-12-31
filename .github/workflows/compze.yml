@@ -50,6 +50,9 @@ jobs:
       - name: Build the package's files
         run: node compze/build.mjs
 
+      - name: Test Mermaid's parts without a browser
+        run: node --experimental-vm-modules --test compze/test/mermaid.test.mjs
+
       - name: Test the built file in a browser without network
         run: pnpm exec playwright test --config compze/test/playwright.config.ts
 
