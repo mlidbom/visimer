@@ -28,7 +28,7 @@ use your project from depending on it.
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Visimer" Version="2.2.1-compze.2" GeneratePathProperty="true" PrivateAssets="all" />
+  <PackageReference Include="Visimer" Version="2.2.1-compze.3" GeneratePathProperty="true" PrivateAssets="all" />
   <None Include="$(PkgVisimer)/diagram-editor.*;$(PkgVisimer)/visimer.min.js" Link="DiagramEditor/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
 </ItemGroup>
 ```
@@ -54,6 +54,7 @@ The application calls these, as JavaScript in the page:
 | `diagramEditor.setHistory({ canUndo, canRedo })` | Enables the buttons for undo and redo. Both are disabled before the first call. |
 | `diagramEditor.setError(error)` | Displays the error at the top right of the diagram, until the next call. `null` removes the error. What is between backticks is displayed as code. The error stays when the source changes, so call this after each change, with the new error or `null`. Until the first call, the page displays Visimer's own errors. |
 | `diagramEditor.finishLabel()` | Has what the person is typing in the diagram written, and answers with `finished`. The name of a new property in JSON or YAML is written too, with the value `New value`. |
+| `diagramEditor.closeDialog()` | Closes the dialog for the name of a new property in JSON or YAML, without adding the property, and answers with `dialogClosed`. In spite of its name, it also closes a label or coordinate that is being typed. It writes nothing: a text that is already in the source stays there, and any other text is dropped. Everything else stays as it is, such as the selection. Call it when the person presses Escape outside the page. |
 
 The page calls `invokeCSharpAction` with each message, as JSON:
 
@@ -63,6 +64,7 @@ The page calls `invokeCSharpAction` with each message, as JSON:
 | `{ kind: 'edited', source, previous, edit }` | The person has changed the diagram. `previous` is the source that the change was made in: ignore the message when the application has another one by now, as that is on its way to the page. `edit` is a number. Messages in a row with the same number are one step to undo. |
 | `{ kind: 'drawn', error }` | The source has been drawn, or can't be. `error` is null, or says why. The last drawing then stays. |
 | `{ kind: 'finished', isWritten }` | The answer to `finishLabel`, after any `edited` that it led to. When `isWritten` is false, the text can't be used, and the label stays open and says so. It's also false when `setSource` has just changed or removed what the person was typing in. That label is closed. |
+| `{ kind: 'dialogClosed', wasOpen }` | The answer to `closeDialog`, once for each call, after any `edited` that was still on its way. `wasOpen` is true only when the call has closed a dialog, or dropped a text that isn't in the source. It's false when there was nothing to close, and also when the call has closed a label whose text is in the source or wasn't changed. |
 | `{ kind: 'undo' }`, `{ kind: 'redo' }` | The person wants that, by button or by key. |
 | `{ kind: 'accept' }`, `{ kind: 'cancel' }` | The person has pressed Ctrl+Enter, or Escape with nothing left in the editor to go back from. |
 

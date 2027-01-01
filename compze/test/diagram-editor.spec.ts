@@ -6,13 +6,14 @@ import type { MermaidLike } from '@visimer/dom'
 import { testOf } from './page'
 
 type Looks = { theme: string; background: string; fontFamily?: string }
-type Message = { kind: string; source?: string; previous?: string; edit?: number; error?: string | null; isWritten?: boolean }
+type Message = { kind: string; source?: string; previous?: string; edit?: number; error?: string | null; isWritten?: boolean; wasOpen?: boolean }
 type Edited = Required<Pick<Message, 'source' | 'previous' | 'edit'>>
 
 declare const Visimer: { mermaid: MermaidLike }
 declare global {
   interface Window {
     messages: Message[]
+    active?: Element | null
     invokeCSharpAction: (message: string) => void
     diagramEditor: {
       open(source: string, looks: Looks): void
@@ -21,6 +22,7 @@ declare global {
       setHistory(history: { canUndo: boolean; canRedo: boolean }): void
       setError(error: string | null): void
       finishLabel(): Promise<void>
+      closeDialog(): Promise<void>
     }
   }
 }
@@ -744,10 +746,11 @@ test('tells once for each time it is asked that the label is finished', async ({
   await expect(page.locator('#canvas [contenteditable="true"]')).toBeFocused()
 })
 
-for (const { type, source, expected } of [
+const newProperties = [
   { type: 'JSON', source: 'json\n{"Aa": {"b": 1}}\n', expected: 'json\n{"Aa": {"b": 1, "city": "New value"}}\n' },
   { type: 'YAML', source: 'yaml\nAa:\n  b: 1\n', expected: 'yaml\nAa:\n  b: 1\n  city: "New value"\n' },
-])
+]
+for (const { type, source, expected } of newProperties)
   test(`the name of a new property in ${type} is written when the label is finished, if it can be used`, async ({ page }) => {
     const finish = () => page.evaluate(() => window.diagramEditor.finishLabel())
     const name = page.getByLabel('Property name')
@@ -1121,6 +1124,230 @@ test('an edit that turns out not to be drawable is taken back as the same edit',
   const [first, second] = await edits(page)
   expect(second.edit).toBe(first.edit)
 })
+
+// ---------- closeDialog ----------
+
+// What the application does when the person presses Escape outside the page. Returns the last message, which is the answer.
+const closeDialog = async (page: Page) => {
+  await page.evaluate(() => window.diagramEditor.closeDialog())
+  return (await messages(page)).at(-1)
+}
+const closed = (wasOpen: boolean) => ({ kind: 'dialogClosed', wasOpen })
+
+// As the browser does when the person clicks outside the page. What has the focus in the page stays its active element.
+const leave = (page: Page) =>
+  page.evaluate(() => {
+    document.hasFocus = () => false
+    document.activeElement!.dispatchEvent(new FocusEvent('blur'))
+    window.dispatchEvent(new FocusEvent('blur'))
+    Reflect.deleteProperty(document, 'hasFocus')
+  })
+
+const openField = (page: Page) => page.locator('#canvas :is([contenteditable="true"], textarea, dialog[open])')
+const inCanvas = (page: Page, title: string) => page.locator('#canvas').getByTitle(title, { exact: true })
+
+for (const { type, source, expected } of newProperties)
+  for (const { name, begin } of [
+    { name: 'without a name', begin: async () => {} },
+    { name: 'with a name', begin: (input: Locator) => input.fill('city') },
+    {
+      name: 'that shows an error',
+      begin: async (input: Locator) => {
+        await input.fill('b')
+        await input.press('Enter')
+        await expect(input).toHaveAttribute('aria-invalid', 'true')
+      },
+    },
+  ])
+    test(`closeDialog closes the dialog for a new property in ${type}, ${name}, and writes nothing`, async ({ page }) => {
+      const input = page.getByLabel('Property name')
+      await open(page, source)
+      await drawn(page, 'Aa').click()
+      await inCanvas(page, 'Add property').click()
+      await begin(input)
+      await leave(page)
+      expect(await closeDialog(page)).toEqual(closed(true))
+      await expect(input).toHaveCount(0)
+      expect(await closeDialog(page)).toEqual(closed(false))
+      expect(await kinds(page, 'edited', 'dialogClosed')).toEqual(['dialogClosed', 'dialogClosed'])
+
+      // Escape in the page then goes back from the selection, and asks for Cancel last.
+      const selected = page.locator('.mw-svg-host .mw-selected').first()
+      await expect(selected).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(selected).toHaveCount(0)
+      expect(await kinds(page, 'cancel')).toEqual([])
+      await page.keyboard.press('Escape')
+      expect(await kinds(page, 'cancel')).toEqual(['cancel'])
+
+      await drawn(page, 'Aa').click()
+      await inCanvas(page, 'Add property').click()
+      await input.fill('city')
+      await input.press('Enter')
+      await expect.poll(() => sourceIn(page)).toBe(expected)
+    })
+
+const editVisibility = async (page: Page, coordinate: string) => {
+  await drawn(page, 'Aa').click()
+  await inCanvas(page, 'Edit visibility').click()
+  await page.keyboard.type(coordinate)
+}
+const named = (name: string) => `flowchart LR\n  A[${name}] --> B\n`
+const wardley = 'wardley\n  component Aa [0.60, 0.40]\n'
+
+for (const { name, source, type, expected = source, text } of [
+  { name: 'a coordinate that cannot be used', source: wardley, type: (page: Page) => editVisibility(page, '7'), text: 'Aa' },
+  {
+    name: 'an empty name',
+    source: named('Old'),
+    type: async (page: Page) => {
+      await drawn(page, 'Old').dblclick()
+      await page.keyboard.press('Delete')
+    },
+    text: 'Old',
+  },
+  {
+    name: "a name that can't be drawn",
+    source: named('Old'),
+    type: async (page: Page) => {
+      await failToDrawBad(page)
+      await drawn(page, 'Old').dblclick()
+      await page.keyboard.type('Bad')
+    },
+    text: 'Old',
+  },
+  {
+    name: 'an empty name, but not the one that was written at a pause before,',
+    source: named('Old'),
+    type: async (page: Page) => {
+      await drawn(page, 'Old').dblclick()
+      await page.keyboard.type('New')
+      await expect.poll(() => sourceIn(page)).toBe(named('New'))
+      await page.keyboard.press('Control+a')
+      await page.keyboard.press('Delete')
+    },
+    expected: named('New'),
+    text: 'New',
+  },
+])
+  test(`closeDialog drops ${name} and closes the label`, async ({ page }) => {
+    await open(page, source)
+    await type(page)
+    await leave(page)
+    expect(await closeDialog(page)).toEqual(closed(true))
+    await expect(openField(page)).toHaveCount(0)
+    await expect(drawn(page, text)).toBeVisible()
+    expect((await sourceIn(page)) ?? source).toBe(expected)
+    expect(await closeDialog(page)).toEqual(closed(false))
+  })
+
+for (const { name, source, type, expected = source } of [
+  { name: 'that was not changed', source: named('Old'), type: (page: Page) => drawn(page, 'Old').dblclick() },
+  {
+    name: 'whose text is in the source',
+    source: named('Old'),
+    type: async (page: Page) => {
+      await drawn(page, 'Old').dblclick()
+      await page.keyboard.type('New')
+    },
+    expected: named('New'),
+  },
+  { name: 'for a coordinate that can be used', source: wardley, type: (page: Page) => editVisibility(page, '0.5'), expected: 'wardley\n  component Aa [0.5, 0.40]\n' },
+  {
+    name: 'for what Tab adds, typed before that is drawn',
+    source: 'mindmap\n  Root\n    Aa\n',
+    type: async (page: Page) => {
+      await drawn(page, 'Aa').click()
+      await page.keyboard.press('Tab')
+      await page.keyboard.type('One')
+    },
+    expected: 'mindmap\n  Root\n    Aa\n      One\n',
+  },
+])
+  test(`closeDialog closes a label ${name}, which does not count as open`, async ({ page }) => {
+    await open(page, source)
+    await type(page)
+    await leave(page)
+    expect(await closeDialog(page)).toEqual(closed(false))
+    await expect(openField(page)).toHaveCount(0)
+    expect((await sourceIn(page)) ?? source).toBe(expected)
+  })
+
+for (const { name, set, wasOpen, text } of [
+  { name: 'with a change elsewhere', set: named('New') + '  B --> C\n', wasOpen: false, text: 'C' },
+  { name: 'without what was written', set: named('Old'), wasOpen: true, text: 'Old' },
+])
+  test(`closeDialog leaves the source that the application set after a label was written, ${name}`, async ({ page }) => {
+    await open(page, named('Old'))
+    await drawn(page, 'Old').dblclick()
+    await page.keyboard.type('New')
+    await leave(page)
+    await expect.poll(() => sourceIn(page)).toBe(named('New'))
+    await expect(openField(page)).toHaveText('New')
+    await page.evaluate((source) => window.diagramEditor.setSource(source), set)
+    expect(await closeDialog(page)).toEqual(closed(wasOpen))
+    await expect(openField(page)).toHaveCount(0)
+    await expect(drawn(page, text)).toBeVisible()
+    expect(await edits(page)).toHaveLength(1)
+  })
+
+test('closeDialog drops a name that is being typed while the page has the focus, and leaves Pan & zoom on', async ({ page }) => {
+  await open(page, named('Old'))
+  await inCanvas(page, 'Pan & zoom').click()
+  await drawn(page, 'Old').dblclick()
+  await page.keyboard.type('New')
+  expect(await closeDialog(page)).toEqual(closed(true))
+  await expect(openField(page)).toHaveCount(0)
+  await expect(page.locator('#canvas')).toHaveClass(/mw-exploring/)
+  expect((await sourceIn(page)) ?? named('Old')).toBe(named('Old'))
+})
+
+for (const { name, source = named('Old'), begin, shown } of [
+  { name: 'a page with nothing open', begin: async () => {}, shown: (page: Page) => drawn(page, 'Old') },
+  { name: 'a selected box', begin: (page: Page) => drawn(page, 'Old').click(), shown: (page: Page) => page.locator('.mw-popover') },
+  {
+    name: 'Connect',
+    begin: (page: Page) => button(page, 'Connect').click(),
+    shown: (page: Page) => page.locator('#bar button[aria-pressed="true"]', { hasText: 'Connect' }),
+  },
+  { name: 'a menu of the bar', begin: (page: Page) => button(page, 'Add a box of another shape').click(), shown: (page: Page) => button(page, 'Diamond') },
+  { name: 'Pan & zoom', begin: (page: Page) => inCanvas(page, 'Pan & zoom').click(), shown: (page: Page) => page.locator('#canvas.mw-exploring') },
+  {
+    name: "a menu of Visimer's buttons",
+    source: 'wardley\n  component Aa [0.60, 0.40]\n  component Bb [0.30, 0.75]\n',
+    begin: async (page: Page) => {
+      await drawn(page, 'Aa').click()
+      await inCanvas(page, 'Connect to').click()
+    },
+    shown: (page: Page) => inCanvas(page, 'Connect to Bb'),
+  },
+  {
+    name: 'the menu for a new message',
+    source: 'sequenceDiagram\n  participant A\n  participant B\n  A->>B: Hi\n',
+    begin: async (page: Page) => {
+      const [x] = await middleOf(drawn(page, 'A'))
+      const [, y] = await middleOf(drawn(page, 'Hi'))
+      await page.mouse.move(x, y)
+      await page.locator('.mw-lifeline-plus').first().click()
+    },
+    shown: (page: Page) => page.locator('.mw-plus-menu'),
+  },
+])
+  test(`closeDialog leaves ${name} as it is`, async ({ page }) => {
+    const state = () =>
+      page.evaluate(() => {
+        window.active ??= document.activeElement
+        return { selected: document.querySelectorAll('.mw-svg-host .mw-selected').length, hasSameFocus: document.activeElement === window.active }
+      })
+    await open(page, source)
+    await begin(page)
+    await expect(shown(page)).toBeVisible()
+    const before = await state()
+    expect(await closeDialog(page)).toEqual(closed(false))
+    await expect(shown(page)).toBeVisible()
+    expect(await state()).toEqual(before)
+    expect(await edits(page)).toEqual([])
+  })
 
 base('loads nothing from the network, whatever a diagram says', async ({ page }) => {
   const outcomes: string[] = []

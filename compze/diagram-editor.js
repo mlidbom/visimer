@@ -359,6 +359,18 @@
     return !dialog.open && view.whenWritesSettle()
   }
 
+  // Closes the label without writing anything, and returns whether that dropped a text that isn't in the source. Visimer does both when it becomes
+  // read-only, and announces what it dropped. view.commitEdit() would write a text again that the application has just undone.
+  const dropLabel = () => {
+    const status = canvas.querySelector('.mw-action-status')
+    status.textContent = ''
+    view.setReadOnly(true)
+    const isDropped = status.textContent.startsWith('Discarded')
+    view.setReadOnly(false)
+    canvas.focus({ preventScroll: true })
+    return isDropped
+  }
+
   const showBackground = ({ theme, background }) => {
     document.body.style.background = background
     bar.style.colorScheme = theme === 'dark' ? 'dark' : 'light'
@@ -429,6 +441,15 @@
     async finishLabel() {
       const isWritten = await (openPrompt() ? finishPrompt() : view.commitEdit())
       tell({ kind: 'finished', isWritten })
+    },
+
+    async closeDialog() {
+      const prompt = openPrompt()
+      prompt?.dispatchEvent(new Event('cancel'))
+      // What was typed just before may still be on its way to the source, or to a label that opens only then.
+      await view.whenWritesSettle()
+      const isDropped = openLabel() !== null && dropLabel()
+      tell({ kind: 'dialogClosed', wasOpen: prompt !== null || isDropped })
     },
   }
 
