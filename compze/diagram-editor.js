@@ -101,8 +101,17 @@
       direction: { of: (graph) => graph.direction?.value, op: 'st.setDirection' },
     },
     { graph: ({ er }) => er, adds: [{ text: 'Entity', op: { type: 'er.addEntity' } }], connects: true },
+    { graph: ({ lineItems }) => ['usecase', 'c4beta', 'wardley'].includes(lineItems?.typeId) && lineItems, adds: [], connects: true },
+    // Visimer reads swimlane and Agentflow diagrams as flowcharts too, but refuses most of what the bar has for those. It has buttons of its own
+    // for adding to them.
     {
-      graph: ({ flowchart }) => flowchart,
+      graph: ({ typeInfo, flowchart }) => typeInfo?.id === 'swimlane' && flowchart,
+      adds: [],
+      connects: true,
+      direction: { of: (graph) => graph.direction, op: 'setDirection' },
+    },
+    {
+      graph: ({ typeInfo, flowchart }) => typeInfo?.id === 'flowchart' && flowchart,
       adds: [{ text: 'Box', op: { type: 'addNode', shape: 'rect', label: 'New box' } }],
       addsShapes: true,
       connects: true,
@@ -112,7 +121,19 @@
   const typeOfTheDiagram = () => types.find((type) => type.graph(editor.result))
 
   // Those of the buttons above, and of the ones that Visimer has for adding something beside what is selected, which add boxes too.
-  const opsThatAdd = new Set([...types.flatMap(({ adds }) => adds.map(({ op }) => op.type)), 'li.addItem', 'gantt.addTask'])
+  const opsThatAdd = new Set([
+    ...types.flatMap(({ adds }) => adds.map(({ op }) => op.type)),
+    'li.addItem',
+    'gantt.addTask',
+    'swimlane.addStep',
+    'swimlane.addLane',
+    'eventmodeling.addFrame',
+    'agentflow.addTask',
+    'json.addProperty',
+    'yaml.addProperty',
+    'yaml.addItem',
+    'railroad.addAlternative',
+  ])
 
   let typeInBar = null
   let refreshes = []
@@ -232,6 +253,7 @@
   // ---------- what the buttons and the keys do ----------
 
   const openLabel = () => canvas.querySelector('[contenteditable="true"]')
+  const openPrompt = () => canvas.querySelector('dialog[open]:has(form)')
 
   // Visimer checks what was being typed against a new drawing first. When it refuses that, the label stays open, and Visimer says why.
   const onceNothingIsBeingChecked = async (action) => {
@@ -300,7 +322,7 @@
     const control = event.ctrlKey || event.metaKey
     const key = event.key.toLowerCase()
     if (control && key === 'enter') return () => tell({ kind: 'accept' })
-    if (isTyping()) return null // Its keys are its own.
+    if (isTyping() || openPrompt()) return null // Its keys are its own.
     if (control && key === 'z') return () => askFor(event.shiftKey ? 'redo' : 'undo')
     if (control && key === 'y') return () => askFor('redo')
     if (key !== 'escape') return null
@@ -327,6 +349,15 @@
   )
 
   // ---------- what the application calls ----------
+
+  // Visimer asks for the name of a new property in JSON and YAML in a dialog, which view.commitEdit() leaves as it is. When the name can't be
+  // used, the dialog stays open and says why.
+  const finishPrompt = async () => {
+    const dialog = openPrompt()
+    if (!dialog.querySelector('input').value) return true
+    dialog.querySelector('form').requestSubmit()
+    return !dialog.open && view.whenWritesSettle()
+  }
 
   const showBackground = ({ theme, background }) => {
     document.body.style.background = background
@@ -396,7 +427,7 @@
     },
 
     async finishLabel() {
-      const isWritten = await view.commitEdit()
+      const isWritten = await (openPrompt() ? finishPrompt() : view.commitEdit())
       tell({ kind: 'finished', isWritten })
     },
   }

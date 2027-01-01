@@ -216,6 +216,10 @@ for (const { type, source, connected } of [
   { type: 'state', source: 'stateDiagram-v2\n  Aa\n  Bb\n', connected: /Aa --> Bb/ },
   { type: 'er', source: 'erDiagram\n  Aa\n  Bb\n', connected: /Aa \|\|--o\{ Bb/ },
   { type: 'flowchart', source: 'flowchart LR\n  Aa\n  Bb\n', connected: /Aa --> Bb/ },
+  { type: 'swimlane', source: 'swimlane LR\n  subgraph one [One]\n    Aa\n  end\n  subgraph two [Two]\n    Bb\n  end\n', connected: /Aa --> Bb/ },
+  { type: 'usecase', source: 'usecase\nactor Aa("Aa")\nsystemBoundary Shop["Shop"]\n  Bb("Bb")\nend\n', connected: /Aa --> Bb/ },
+  { type: 'c4beta', source: 'c4-beta container\nperson Aa "Aa"\nsoftwareSystem Bb "Bb"\n', connected: /Aa --> Bb/ },
+  { type: 'wardley', source: 'wardley\n  component Aa [0.60, 0.40]\n  component Bb [0.30, 0.75]\n', connected: /Aa -> Bb/ },
 ])
   test(`Connect: connects two by dragging, in a diagram of the type ${type}`, async ({ page }) => {
     await open(page, source)
@@ -233,10 +237,30 @@ for (const { type, source, connected } of [
     expect(await edits(page)).toHaveLength(length)
   })
 
+test("Connect: displays why Visimer doesn't connect a box that two lanes mention", async ({ page }) => {
+  const source = 'swimlane LR\n  subgraph one [One]\n    Aa --> Bb\n  end\n  subgraph two [Two]\n    Bb\n  end\n'
+  const refusal = page.getByText('Cannot connect these safely. Edit the diagram source instead.')
+  await open(page, source)
+  const connect = async () => {
+    await button(page, 'Connect').click()
+    await drag(page, drawn(page, 'Aa'), drawn(page, 'Bb'))
+    await expect(refusal).toBeVisible()
+    await button(page, 'Connect').click()
+  }
+  await connect()
+  await expect(refusal).toBeHidden({ timeout: 10_000 })
+  // The application's errors hide those of Visimer, but not this.
+  await page.evaluate(() => window.diagramEditor.setError(null))
+  await connect()
+  await page.evaluate(() => window.diagramEditor.finishLabel())
+  expect(await edits(page)).toEqual([])
+})
+
 for (const { source, expected } of [
   { source: 'classDiagram\n  class A\n', expected: 'classDiagram\n  direction LR\n  class A\n' },
   { source: 'stateDiagram-v2\n  A --> B\n', expected: 'stateDiagram-v2\n  direction LR\n  A --> B\n' },
   { source: 'flowchart TD\n  A --> B\n', expected: 'flowchart LR\n  A --> B\n' },
+  { source: 'swimlane TD\n  subgraph A\n    B\n  end\n', expected: 'swimlane LR\n  subgraph A\n    B\n  end\n' },
 ])
   test(`Direction: changes that of ${source.split('\n')[0]}`, async ({ page }) => {
     await open(page, source)
@@ -269,6 +293,12 @@ test('the buttons are those for the type of the diagram, also when that changes'
     ['erDiagram\n  A', 'Entity', 'Connect'],
     ['flowchart BT\n  A', 'Box', 'Add a box of another shape', 'Connect', 'Bottom to top'],
     ['gantt\n  A : 2026-01-01, 1d'],
+    ['swimlane RL\n  subgraph A\n    B\n  end', 'Connect', 'Right to left'],
+    ['agentflow LR\n  flow a["A"]\n    b["B"]\n  end'],
+    ['usecase\nactor A', 'Connect'],
+    ['c4-beta container\nperson a "A"', 'Connect'],
+    ['wardley\n  component A [0.60, 0.40]', 'Connect'],
+    ['json\n{"a": 1}'],
     [''],
   ]) {
     await page.evaluate((source) => window.diagramEditor.setSource(source), source)
@@ -342,11 +372,26 @@ for (const { type, source, isWrittenAtPauses = false } of [
   { type: 'state', source: 'stateDiagram-v2\n  s1: Old\n', isWrittenAtPauses: true },
   { type: 'er', source: 'erDiagram\n  Old\n' },
   { type: 'flowchart', source: 'flowchart LR\n  A[Old] --> B\n', isWrittenAtPauses: true },
+  { type: 'swimlane', source: 'swimlane LR\n  subgraph one [One]\n    A[Old] --> B\n  end\n', isWrittenAtPauses: true },
+  { type: 'usecase', source: 'usecase\nactor A("Old")\n' },
+  { type: 'eventmodeling', source: 'eventmodeling\n  tf 01 cmd Old\n' },
+  { type: 'c4beta', source: 'c4-beta container\nperson a "Old"\n' },
+  { type: 'json', source: 'json\n{"name": "Old"}\n' },
+  { type: 'yaml', source: 'yaml\nname: Old # kept\n' },
+  { type: 'treeview', source: 'treeView\n  Old/\n    b.ts\n' },
+  { type: 'ishikawa', source: 'ishikawa\n  Problem\n  Old\n    Cause\n' },
+  { type: 'venn', source: 'venn\n  set A["Old"]\n  set B["B"]\n' },
+  { type: 'wardley', source: 'wardley\n  component Old [0.60, 0.40]\n' },
+  { type: 'cynefin', source: 'cynefin\n  complex\n    "Old"\n' },
+  { type: 'railroad', source: 'railroad-ebnf\nrule = "Old" ;\n' },
+  { type: 'agentflow', source: 'agentflow LR\n  a["Old"]\n', isWrittenAtPauses: true },
+  { type: 'zenuml', source: 'zenuml\n  Aa\n  Bb\n  Aa->Bb: Old\n' },
 ])
   test(`${type}: a name typed with pauses is one edit, and the next name another`, async ({ page }) => {
     await open(page, source)
     const rename = async (from: string, ...parts: string[]) => {
       const { length } = await edits(page)
+      const { length: drawingsBefore } = await drawings(page)
       await drawn(page, from).dblclick()
       await page.locator('#canvas [contenteditable="true"]').waitFor()
       await page.keyboard.press('Control+a')
@@ -357,7 +402,10 @@ for (const { type, source, isWrittenAtPauses = false } of [
       }
       await page.keyboard.type('x')
       await page.keyboard.press('Enter')
+      await expect.poll(async () => (await drawings(page)).length).toBeGreaterThan(drawingsBefore)
       await expect(drawn(page, parts.join('') + 'x')).toBeVisible()
+      // Visimer takes a press within 120 ms of a drawing as meant for the drawing before it.
+      await page.waitForTimeout(150)
       return (await edits(page)).slice(length)
     }
     const first = await rename('Old', 'New', 'Name')
@@ -385,7 +433,21 @@ test('adding and naming are two edits', async ({ page }) => {
 })
 
 // The buttons that Visimer itself has for a selected item.
-const besideTheSelected: { name: string; source: string; expected: string; size?: { width: number; height: number }; hasRoom?: boolean }[] = [
+type Adding = {
+  name: string
+  source: string
+  // What Visimer asks for before it adds.
+  choose?: (page: Page) => Promise<void>
+  expected: string
+  size?: { width: number; height: number }
+  hasRoom?: boolean
+}
+const nameTheProperty = async (page: Page) => {
+  await expect(page.getByLabel('Property name')).toBeFocused()
+  await page.keyboard.type('city')
+  await page.keyboard.press('Enter')
+}
+const besideTheSelected: Adding[] = [
   { name: 'Add connected shape', source: 'flowchart LR\n  Aa --> Bb\n', expected: 'flowchart LR\n  Aa --> Bb\n  Aa --> n1[Named]\n' },
   { name: 'Add child (Tab)', source: 'mindmap\n  Root\n    Aa\n    Bb\n', expected: 'mindmap\n  Root\n    Aa\n      Named\n    Bb\n' },
   { name: 'Add sibling (Shift+Enter)', source: 'mindmap\n  Root\n    Aa\n    Bb\n', expected: 'mindmap\n  Root\n    Aa\n    Named\n    Bb\n' },
@@ -403,14 +465,72 @@ const besideTheSelected: { name: string; source: string; expected: string; size?
     size: { width: 520, height: 400 },
   },
   { name: 'Add event', source: 'timeline\n  2020 : Aa\n  2021 : Bb\n', expected: 'timeline\n  2020 : Aa\n       : Named\n  2021 : Bb\n' },
+  {
+    name: 'Add step in lane',
+    source: 'swimlane LR\n  subgraph one [Aa]\n    B\n  end\n',
+    expected: 'swimlane LR\n  subgraph one [Aa]\n    B\n    step1[Named]\n  end\n',
+  },
+  {
+    name: 'Add lane with step',
+    source: 'swimlane LR\n  subgraph one [Aa]\n    B\n  end\n',
+    expected: 'swimlane LR\n  subgraph one [Aa]\n    B\n  end\n  subgraph lane1 [Named]\n    step1[New step]\n  end\n',
+  },
+  { name: 'Add actor', source: 'usecase\nactor A("Aa")\nactor B("Bb")\n', expected: 'usecase\nactor A("Aa")\nactor NewActor("Named")\nactor B("Bb")\n' },
+  {
+    name: 'Add use case',
+    source: 'usecase\nsystemBoundary Shop["Aa"]\n  Pay("Bb")\nend\n',
+    expected: 'usecase\nsystemBoundary Shop["Aa"]\n  Pay("Bb")\n  NewUseCase("Named")\nend\n',
+  },
+  {
+    name: 'Add independent frame',
+    source: 'eventmodeling\n  tf 01 ui Bb\n  tf 02 cmd Aa\n',
+    choose: (page) => page.locator('#canvas').getByTitle('Add independent event', { exact: true }).click(),
+    expected: 'eventmodeling\n  tf 01 ui Bb\n  tf 02 cmd Aa\n  rf 03 evt Named\n',
+  },
+  {
+    name: 'Add similar element',
+    source: 'c4-beta container\nperson a "Aa"\nperson b "Bb"\n',
+    expected: 'c4-beta container\nperson a "Aa"\nperson newPerson "Named"\nperson b "Bb"\n',
+  },
+  {
+    name: 'Add element inside',
+    source: 'c4-beta container\nsoftwareSystem a "Aa" {\n  container b "Bb"\n}\n',
+    expected: 'c4-beta container\nsoftwareSystem a "Aa" {\n  container b "Bb"\n  container newContainer "Named"\n}\n',
+  },
+  { name: 'Add property', source: 'json\n{"Aa": {"b": 1}}\n', choose: nameTheProperty, expected: 'json\n{"Aa": {"b": 1, "city": "Named"}}\n' },
+  { name: 'Add property', source: 'yaml\nAa:\n  b: 1\n', choose: nameTheProperty, expected: 'yaml\nAa:\n  b: 1\n  city: "Named"\n' },
+  { name: 'Add item', source: 'yaml\nAa:\n  - b\n', expected: 'yaml\nAa:\n  - b\n  - "Named"\n' },
+  { name: 'Add child (Tab)', source: 'treeView\n  Aa/\n    b.ts\n', expected: 'treeView\n  Aa/\n    b.ts\n    Named\n', size: { width: 320, height: 250 } },
+  { name: 'Add sibling (Shift+Enter)', source: 'treeView\n  root/\n    Aa\n    b.ts\n', expected: 'treeView\n  root/\n    Aa\n    Named\n    b.ts\n', size: { width: 320, height: 280 } },
+  { name: 'Add subcause (Tab)', source: 'ishikawa\n  Problem\n  Aa\n  Bb\n', expected: 'ishikawa\n  Problem\n  Aa\n    Named\n  Bb\n' },
+  { name: 'Add sibling cause (Shift+Enter)', source: 'ishikawa\n  Problem\n  Aa\n  Bb\n', expected: 'ishikawa\n  Problem\n  Aa\n  Named\n  Bb\n' },
+  { name: 'Add set', source: 'venn\n  set A["Aa"]\n  set B["Bb"]\n', expected: 'venn\n  set A["Aa"]\n  set Set1["Named"]\n  set B["Bb"]\n' },
+  { name: 'Add overlap', source: 'venn\n  set A["Aa"]\n  set B["Bb"]\n', expected: 'venn\n  set A["Aa"]\n  set B["Bb"]\n  union A,B["Named"]\n', hasRoom: true },
+  { name: 'Add component nearby', source: 'wardley\n  component Aa [0.60, 0.40]\n', expected: 'wardley\n  component Aa [0.60, 0.40]\n  component Named [0.75, 0.55]\n', hasRoom: true },
+  { name: 'Add item in domain', source: 'cynefin\n  complex\n    "Aa"\n', expected: 'cynefin\n  complex\n    "Aa"\n    "Named"\n', hasRoom: true },
+  { name: 'Add alternative', source: 'railroad-ebnf\nrule = "Aa" ;\n', expected: 'railroad-ebnf\nrule = "Aa" | "Named" ;\n' },
+  {
+    name: 'Add task in flow',
+    source: 'agentflow LR\n  flow a["Aa"]\n    b["B"]\n  end\n',
+    expected: 'agentflow LR\n  flow a["Aa"]\n    b["B"]\n    step1[Named]@{ shape: task }\n  end\n',
+  },
+  { name: 'Add participant after', source: 'zenuml\n  Aa\n  Bb\n  Aa->Bb: Hi\n', expected: 'zenuml\n  Aa\n  NewParticipant as "Named"\n  Bb\n  Aa->Bb: Hi\n' },
+  { name: 'Add message after', source: 'zenuml\n  A\n  B\n  A->B: Aa\n', expected: 'zenuml\n  A\n  B\n  A->B: Aa\n  A->B: Named\n' },
 ]
+// Some of them have the same name.
+const titleOf = ({ name, source }: Adding) => `${name}, in ${source.split(/\s/)[0]}`
+const addBeside = async (page: Page, { name, choose }: Adding) => {
+  await page.locator('#canvas').getByTitle(name, { exact: true }).click()
+  await choose?.(page)
+  await page.locator('#canvas [contenteditable="true"]').waitFor()
+}
 
-for (const { name, source, expected } of besideTheSelected)
-  test(`${name}: adding and naming are two edits`, async ({ page }) => {
+for (const adding of besideTheSelected) {
+  const { source, expected } = adding
+  test(`${titleOf(adding)}: adding and naming are two edits`, async ({ page }) => {
     await open(page, source)
     await drawn(page, 'Aa').click()
-    await page.locator('#canvas').getByTitle(name, { exact: true }).click()
-    await page.locator('#canvas [contenteditable="true"]').waitFor()
+    await addBeside(page, adding)
     await page.keyboard.type('Na')
     await page.waitForTimeout(500)
     await page.keyboard.type('med')
@@ -423,17 +543,18 @@ for (const { name, source, expected } of besideTheSelected)
     expect(new Set(named.map(({ edit }) => edit))).toEqual(new Set([2]))
     expect([added, ...named].map(({ previous }) => previous)).toEqual([source, added.source, ...named.slice(0, -1).map(({ source }) => source)])
   })
+}
 
-for (const { name, source, size = { width: 520, height: 560 }, hasRoom } of besideTheSelected) {
-  test(`${name}: keeps the whole diagram in view when one is added and named`, async ({ page }) => {
+for (const adding of besideTheSelected) {
+  const { source, size = { width: 520, height: 560 }, hasRoom } = adding
+  test(`${titleOf(adding)}: keeps the whole diagram in view when one is added and named`, async ({ page }) => {
     await page.setViewportSize(size)
     await open(page, source)
     const before = await drawingIn(page)
     expect(before.outside).toBe(0)
 
     await drawn(page, 'Aa').click()
-    await page.locator('#canvas').getByTitle(name, { exact: true }).click()
-    await page.locator('#canvas [contenteditable="true"]').waitFor()
+    await addBeside(page, adding)
     expect((await drawingIn(page)).outside).toBe(0)
     await typeALongNameWithAPause(page)
     await page.keyboard.press('Enter')
@@ -444,15 +565,14 @@ for (const { name, source, size = { width: 520, height: 560 }, hasRoom } of besi
     else expect(named.zoom).toBeLessThan(0.99 * before.zoom)
   })
 
-  test(`${name}: keeps the zoom when one is added while a part of the diagram is in view`, async ({ page }) => {
+  test(`${titleOf(adding)}: keeps the zoom when one is added while a part of the diagram is in view`, async ({ page }) => {
     await page.setViewportSize(size)
     await open(page, source)
     await drawn(page, 'Aa').click()
     while (!(await drawingIn(page)).outside) await page.getByTitle('Zoom in').click()
     const before = await drawingIn(page)
 
-    await page.locator('#canvas').getByTitle(name, { exact: true }).click()
-    await page.locator('#canvas [contenteditable="true"]').waitFor()
+    await addBeside(page, adding)
     await page.keyboard.type('Named')
     await page.keyboard.press('Enter')
     await expect(drawn(page, 'Named')).toBeVisible()
@@ -602,6 +722,72 @@ test('tells once for each time it is asked that the label is finished', async ({
   await expect(page.locator('#canvas [contenteditable="true"]')).toBeFocused()
 })
 
+for (const { type, source, expected } of [
+  { type: 'JSON', source: 'json\n{"Aa": {"b": 1}}\n', expected: 'json\n{"Aa": {"b": 1, "city": "New value"}}\n' },
+  { type: 'YAML', source: 'yaml\nAa:\n  b: 1\n', expected: 'yaml\nAa:\n  b: 1\n  city: "New value"\n' },
+])
+  test(`the name of a new property in ${type} is written when the label is finished, if it can be used`, async ({ page }) => {
+    const finish = () => page.evaluate(() => window.diagramEditor.finishLabel())
+    const name = page.getByLabel('Property name')
+    await open(page, source)
+    await drawn(page, 'Aa').click()
+    await page.locator('#canvas').getByTitle('Add property', { exact: true }).click()
+    await name.fill('b')
+    await finish()
+    expect((await messages(page)).at(-1)).toEqual({ kind: 'finished', isWritten: false })
+    await expect(page.getByText('A property with this name already exists.')).toBeVisible()
+    await expect(name).toBeFocused()
+
+    await name.fill('city')
+    await finish()
+    expect((await messages(page)).filter(({ kind }) => ['edited', 'finished'].includes(kind)).slice(1)).toEqual([
+      { kind: 'edited', source: expected, previous: source, edit: 1 },
+      { kind: 'finished', isWritten: true },
+    ])
+  })
+
+test('Undo waits until a new property has its name, by button and by key', async ({ page }) => {
+  await open(page, 'json\n{"Aa": {"b": 1}}\n')
+  await page.evaluate(() => window.diagramEditor.setHistory({ canUndo: true, canRedo: false }))
+  await drawn(page, 'Aa').click()
+  await page.locator('#canvas').getByTitle('Add property', { exact: true }).click()
+  const name = page.getByLabel('Property name')
+  await name.fill('city')
+  await page.mouse.click(...(await middleOf(button(page, 'Undo (Ctrl+Z)'))))
+  await expect(name).toHaveValue('city')
+  await name.press('Control+z')
+  for (const button of ['Add property', 'Cancel']) await page.getByRole('dialog').getByRole('button', { name: button }).press('Control+z')
+  await expect(name).toBeVisible()
+  expect(await kinds(page, 'undo', 'edited')).toEqual([])
+})
+
+test('Undo takes in the coordinate that is being typed first, unless it cannot be used', async ({ page }) => {
+  await open(page, 'wardley\n  component Aa [0.60, 0.40]\n')
+  await page.evaluate(() => window.diagramEditor.setHistory({ canUndo: true, canRedo: false }))
+  await drawn(page, 'Aa').click()
+  await page.locator('#canvas').getByTitle('Edit visibility', { exact: true }).click()
+  const coordinate = page.getByLabel('Edit visibility (0 to 1)')
+  await expect(coordinate).toBeFocused()
+  await page.keyboard.type('7')
+  await button(page, 'Undo (Ctrl+Z)').click()
+  await expect(coordinate).toBeFocused()
+  expect(await kinds(page, 'undo', 'edited')).toEqual([])
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type('0.5')
+  await button(page, 'Undo (Ctrl+Z)').click()
+  await expect.poll(() => kinds(page, 'undo', 'edited')).toEqual(['edited', 'undo'])
+  expect(await sourceIn(page)).toBe('wardley\n  component Aa [0.5, 0.40]\n')
+})
+
+test('a new property without a name is nothing to write', async ({ page }) => {
+  await open(page, 'json\n{"Aa": {"b": 1}}\n')
+  await drawn(page, 'Aa').click()
+  await page.locator('#canvas').getByTitle('Add property', { exact: true }).click()
+  await page.evaluate(() => window.diagramEditor.finishLabel())
+  expect(await kinds(page, 'edited', 'finished')).toEqual(['finished'])
+  expect((await messages(page)).at(-1)!.isWritten).toBe(true)
+})
+
 test('Ctrl+Enter asks for OK, also while a label is typed', async ({ page }) => {
   await open(page, 'flowchart LR\n  A[Old] --> B\n')
   await page.locator('#canvas').focus()
@@ -702,6 +888,29 @@ test('has the looks that it is given', async ({ page }) => {
   await expect.poll(async () => (await looks()).box).not.toBe(inLight.box)
 })
 
+for (const { name, source, opened } of [
+  { name: 'Add property', source: 'json\n{"Aa": {"b": 1}}\n', opened: (page: Page) => page.getByLabel('Property name') },
+  { name: 'Add property', source: 'yaml\nAa:\n  b: 1\n', opened: (page: Page) => page.getByLabel('Property name') },
+  { name: 'Add independent frame', source: 'eventmodeling\n  tf 01 cmd Aa\n', opened: (page: Page) => page.getByTitle('Add independent event', { exact: true }) },
+  { name: 'Connect to', source: 'wardley\n  component Aa [0.60, 0.40]\n  component Bb [0.30, 0.75]\n', opened: (page: Page) => page.getByTitle('Connect to Bb', { exact: true }) },
+  { name: 'Edit visibility', source: 'wardley\n  component Aa [0.60, 0.40]\n', opened: (page: Page) => page.getByLabel('Edit visibility (0 to 1)') },
+])
+  test(`Escape goes back from "${name}" in ${source.split(/\s/)[0]}, then from the selection, and asks for Cancel last`, async ({ page }) => {
+    const selected = page.locator('.mw-svg-host .mw-selected').first()
+    await open(page, source)
+    await drawn(page, 'Aa').click()
+    await page.locator('#canvas').getByTitle(name, { exact: true }).click()
+    await expect(opened(page)).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(opened(page)).toBeHidden()
+    await expect(selected).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(selected).toHaveCount(0)
+    expect(await kinds(page, 'cancel')).toEqual([])
+    await page.keyboard.press('Escape')
+    expect(await kinds(page, 'cancel', 'edited')).toEqual(['cancel'])
+  })
+
 // The fonts of all the text that is drawn.
 const fontsIn = (page: Page) =>
   page
@@ -714,6 +923,20 @@ for (const { type, source } of [
   { type: 'state', source: 'stateDiagram-v2\n  Aa --> Bb: go\n' },
   { type: 'er', source: 'erDiagram\n  Aa ||--o{ Bb : has\n' },
   { type: 'flowchart', source: 'flowchart LR\n  Aa -->|yes| Bb\n' },
+  { type: 'swimlane', source: 'swimlane LR\n  subgraph one [One]\n    Aa -->|yes| Bb\n  end\n' },
+  { type: 'usecase', source: 'usecase\nactor A("Aa")\nsystemBoundary Shop["Shop"]\n  Pay("Bb")\nend\n' },
+  { type: 'eventmodeling', source: 'eventmodeling\n  tf 01 cmd Aa\n' },
+  { type: 'c4beta', source: 'c4-beta container\nperson a "Aa"\nsoftwareSystem b "Bb"\na --> b : "Uses"\n' },
+  { type: 'json', source: 'json\n{"name": "Aa"}\n' },
+  { type: 'yaml', source: 'yaml\nname: Aa\n' },
+  { type: 'treeview', source: 'treeView\n  Aa/\n    b.ts\n' },
+  { type: 'ishikawa', source: 'ishikawa\n  Problem\n  Aa\n    Cause\n' },
+  { type: 'venn', source: 'venn\n  set A["Aa"]\n  set B["Bb"]\n' },
+  { type: 'wardley', source: 'wardley\n  title Plan\n  component Aa [0.60, 0.40]\n' },
+  { type: 'cynefin', source: 'cynefin\n  complex\n    "Aa"\n' },
+  { type: 'railroad', source: 'railroad-ebnf\nrule = "Aa" ;\n' },
+  { type: 'agentflow', source: 'agentflow LR\n  flow a["Team"]\n    b["Aa"]\n  end\n' },
+  { type: 'zenuml', source: 'zenuml\n  Aa\n  Bb\n  Aa->Bb: Hi\n' },
 ])
   test(`${type}: has the fonts that it is given, also while a label is typed`, async ({ page }) => {
     await page.evaluate(
@@ -765,6 +988,23 @@ test('displays the errors of the application, and those of Visimer only until th
   await setError(null)
   await expect(shown).toBeHidden()
   await expect(ofVisimer).toBeHidden()
+})
+
+test("a diagram that Mermaid warns of doesn't look as if it had an error", async ({ page }) => {
+  const source = 'flowchart LR\n  A["$$x^2$$"] --> B\n'
+  await open(page, source)
+  const warnings = await page.evaluate(async (source) => {
+    const { warnings } = (await Visimer.mermaid.render('other', source)) as { warnings?: { code: string }[] }
+    return warnings!.map(({ code }) => code)
+  }, source)
+  expect(warnings).toEqual(['MATH_NOT_RENDERED'])
+  const shown = page.locator('#error:visible, .mw-error-badge:visible, .mw-action-status:not(:empty)')
+  await expect(shown).toHaveCount(0)
+  await page.evaluate(() => window.diagramEditor.setError(null))
+  await page.evaluate((source) => window.diagramEditor.setSource(source), source.replace('B', 'C'))
+  await expect.poll(() => drawings(page)).toHaveLength(2)
+  await expect(shown).toHaveCount(0)
+  expect((await drawings(page)).map(({ error }) => error)).toEqual([null, null])
 })
 
 test('the menu for a new message closes with Escape, and not the editor', async ({ page }) => {
