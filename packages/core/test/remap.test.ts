@@ -266,6 +266,16 @@ it('does not transfer a row selection to another diagram type that reuses item I
   expect(ed.selection).toEqual(['item:1'])
 })
 
+it('restores the earlier selection after undoing edits to a render-only type', () => {
+  const { ed } = setup('flowchart LR\n  A --> B')
+  ed.setSelection(['node:A'])
+  ed.setCode('zenuml\n  A->B: First', 'api')
+  ed.setCode('zenuml\n  A->B: Second', 'api')
+  expect(ed.undo()).toBe(true)
+  expect(ed.undo()).toBe(true)
+  expect(ed.selection).toEqual(['node:A'])
+})
+
 it('does not call a reordering of the same rows a whole-source replacement', () => {
   const { ed, events } = setup('timeline\n1990 : First\n2025 : Last')
   ed.setCode('timeline\n2025 : Last\n1990 : First')
@@ -284,6 +294,29 @@ it('remaps row identity on a raw move made from a deletion and an insertion', ()
   expect(ed.result.lineItems?.items.map(i => i.entityId)).toEqual(['item:2', 'item:1'])
   expect(events[0].idRemap.get('item:1')).toBe('item:1')
   expect(ed.selection).toEqual(['item:1'])
+})
+
+it('maps the surviving arrow when only a continuation line changes', () => {
+  const code = 'flowchart LR\nX --> Y; T[first\nlast]; A --> B; C --> D'
+  const { ed, events } = setup(code)
+  ed.setSelection(['edge:A->B#0', 'edge:C->D#0'])
+  ed.setCode(code.replace('A --> B; ', ''))
+  expect(events[0].idRemap.get('edge:A->B#0')).toBeNull()
+  expect(events[0].idRemap.get('edge:C->D#0')).toBe('edge:C->D#0')
+  expect(ed.selection).toEqual(['edge:C->D#0'])
+})
+
+it('keeps only one owner of an arrow after deleting a shared suffix and a parallel arrow', () => {
+  const code = 'flowchart LR\nA --> B; C --> D\nA --> B'
+  const { ed, events } = setup(code)
+  const first = 'edge:A->B#0'
+  ed.setSelection([first])
+  ed.setCode(code.slice(0, code.indexOf(';')))
+  expect(events[0].idRemap.get(first)).toBe(first)
+  expect(events[0].idRemap.get('edge:A->B#1')).toBeNull()
+  expect(ed.undo()).toBe(true)
+  expect(events[1].idRemap.get(first)).toBe(first)
+  expect(ed.selection).toEqual([first])
 })
 
 it('notifies a selection change during coalescing and keeps deleted IDs gone across reinsertion', () => {

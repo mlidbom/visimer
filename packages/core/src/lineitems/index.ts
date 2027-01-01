@@ -1,6 +1,15 @@
 import { addItemAt } from './add'
+import { addDecision, decision, domain, renameDecision, transition, unsafeCynefin } from './cynefin'
+import { addVenn, renameVenn, unsafeVenn, vennRow } from './venn'
+import { eventGraph, eventOp } from './eventmodeling'
+import { addCause, renameCause } from './ishikawa'
 import { itemLines, removeItem } from './delete'
 import { editItemLabel, labelField, parseSankeyRow } from './label'
+import { usecaseGraph, usecaseOp } from './usecase'
+import { c4betaGraph, c4betaOp } from './c4beta'
+import { zenumlGraph, zenumlOp } from './zenuml'
+import { addTreeItem, renameTreeItem, treeLabel } from './treeview'
+import { addWardley, connectWardley, positionWardley, renameWardley, wardleyGraph } from './wardley'
 import type { LineInfo, Span, TextEdit } from '../types'
 
 /**
@@ -26,6 +35,8 @@ export interface LineItemsGraph {
   lastContentLine: number
   /** template inserted by `li.addItem` */
   addTemplate: string
+  connectable?: boolean
+  wardleyLinks?: readonly { source: string; target: string }[]
 }
 
 const firstQuoted = (t: string): string | null => /"([^"]+)"/.exec(t)?.[1] ?? null
@@ -71,6 +82,15 @@ interface LineTypeConfig {
 }
 
 export const LINE_ITEM_CONFIGS: Record<string, LineTypeConfig> = {
+  wardley: { match: () => null, addTemplate: '' },
+  eventmodeling: { match: () => null, addTemplate: '' },
+  cynefin: { match: t => domain(t) ? t[0].toUpperCase() + t.slice(1) : decision(t), addTemplate: '' },
+  venn: { match: t => vennRow(t)?.label ?? null, addTemplate: '' },
+  c4beta: { match: () => null, addTemplate: '' },
+  zenuml: { match: () => null, addTemplate: '' },
+  ishikawa: { match: t => t || null, addTemplate: '' },
+  usecase: { match: () => null, addTemplate: '' },
+  treeview: { match: t => treeLabel(t)?.label ?? null, addTemplate: '' },
   journey: {
     match: (t) =>
       afterKeyword(t, /^(title|section)\s+/) ?? beforeColon(t),
@@ -158,6 +178,13 @@ export function buildLineItemsGraph(
   headerIndex: number,
   typeId: string,
 ): LineItemsGraph | null {
+  if (typeId === 'wardley') return wardleyGraph(lines, headerIndex)
+  if (typeId === 'eventmodeling') return eventGraph(lines, headerIndex)
+  if (typeId === 'usecase') return usecaseGraph(lines, headerIndex)
+  if (typeId === 'venn' && unsafeVenn(lines, headerIndex)) return null
+  if (typeId === 'cynefin' && unsafeCynefin(lines, headerIndex)) return null
+  if (typeId === 'c4beta') return c4betaGraph(lines, headerIndex)
+  if (typeId === 'zenuml') return zenumlGraph(lines, headerIndex)
   const config = LINE_ITEM_CONFIGS[typeId]
   if (!config) return null
   const items: LineItem[] = []
@@ -172,9 +199,12 @@ export function buildLineItemsGraph(
     index = last
     lastContentLine = last
     if (/^\s*acc(?:Title|Descr)\s*[:{]/.test(line.text)) continue
+    if (typeId === 'venn' && /^\s*title(?:\s|$)/i.test(line.text)) continue
+    if (typeId === 'cynefin' && (/^\s*title\s/.test(line.text) || transition(line.text.trim()))) continue
+    if (typeId === 'treeview' && items.length === 0 && /^\s*title(?:\s|$)/.test(line.text)) continue
     const t = lines.slice(line.index, last + 1).map(row => row.text).join('\n').trim()
     if (t === '}' || (typeId === 'block' && t === 'end')) continue
-    const label = labelField(typeId, t)?.label ?? null
+    const label = typeId === 'cynefin' ? decision(t) : typeId === 'venn' ? vennRow(t)?.label ?? null : typeId === 'ishikawa' ? t : typeId === 'treeview' ? treeLabel(t)?.label ?? null : labelField(typeId, t)?.label ?? null
     items.push({
       entityId: `item:${line.index}`,
       text: t,
@@ -190,6 +220,8 @@ export type LineItemOp =
   | { type: 'li.setLabel'; itemId: string; label: string }
   | { type: 'li.setJourneyLabel'; itemId: string; label: string }
   | { type: 'li.setLine'; itemId: string; text: string }
+  | { type: 'li.connect'; source: string; target: string }
+  | { type: 'li.setPosition'; itemId: string; axis: 'visibility' | 'evolution'; value: string }
   | ({ type: 'li.addItem'; text?: string } & ({ childOf?: string; after?: never } | { after: string; childOf?: never }))
   | { type: 'li.deleteItem'; itemId: string }
 
@@ -212,14 +244,49 @@ export function compileLineItemOp(
   op: LineItemOp,
 ): { edits: TextEdit[]; created?: string[] } | null {
   const { graph, lines } = ctx
+  if (graph.typeId === 'eventmodeling') return eventOp(ctx, op)
+  if (graph.typeId === 'usecase') return usecaseOp(ctx, op)
+  if (graph.typeId === 'c4beta') return c4betaOp(ctx, op)
+  if (graph.typeId === 'zenuml') return zenumlOp(ctx, op)
   const find = (id: string) => graph.items.find((i) => i.entityId === id) ?? null
 
   switch (op.type) {
+    case 'li.setPosition': {
+      if (graph.typeId !== 'wardley') return null
+      const item = find(op.itemId)
+      const edits = item && positionWardley(ctx, item, op.axis, op.value)
+      return edits && { edits }
+    }
     case 'li.setJourneyLabel':
     case 'li.setLabel': {
       const item = find(op.itemId)
       if (!item) return null
       const label = op.label.trim()
+      if (graph.typeId === 'wardley') {
+        if (op.type !== 'li.setLabel') return null
+        const edits = renameWardley(ctx, item, label)
+        return edits && { edits }
+      }
+      if (graph.typeId === 'cynefin') {
+        if (op.type !== 'li.setLabel') return null
+        const edits = renameDecision(ctx, item, label)
+        return edits && { edits }
+      }
+      if (graph.typeId === 'venn') {
+        if (op.type !== 'li.setLabel') return null
+        const edits = renameVenn(ctx, item, label)
+        return edits && { edits }
+      }
+      if (graph.typeId === 'ishikawa') {
+        if (op.type !== 'li.setLabel') return null
+        const edits = renameCause(ctx, item, label)
+        return edits && { edits }
+      }
+      if (graph.typeId === 'treeview') {
+        if (op.type !== 'li.setLabel') return null
+        const edits = renameTreeItem(ctx, item, label)
+        return edits && { edits }
+      }
       if (op.type === 'li.setJourneyLabel') {
         if (graph.typeId !== 'journey' || /[:;#<>\r\n]|%%/.test(label)) return null
         if (!/^(title|section)\s+/.test(item.text) && /^(title|section)\b/i.test(label)) return null
@@ -228,6 +295,11 @@ export function compileLineItemOp(
       return edits && { edits }
     }
     case 'li.setLine': {
+      if (graph.typeId === 'wardley') return null
+      if (graph.typeId === 'cynefin') return null
+      if (graph.typeId === 'venn') return null
+      if (graph.typeId === 'ishikawa') return null
+      if (graph.typeId === 'treeview') return null
       const item = find(op.itemId)
       if (!item) return null
       const sankey = graph.typeId === 'sankey'
@@ -240,6 +312,26 @@ export function compileLineItemOp(
     case 'li.addItem': {
       const place = op.childOf ? 'childOf' : 'after'
       const id = op[place]
+      if (graph.typeId === 'wardley') {
+        const item = id && find(id)
+        return item && place === 'after' && op.text === undefined ? addWardley(ctx, item) : null
+      }
+      if (graph.typeId === 'cynefin') {
+        const item = id && find(id)
+        return item && op.text === undefined ? addDecision(ctx, item, place) : null
+      }
+      if (graph.typeId === 'venn') {
+        const item = id && find(id)
+        return item && op.text === undefined ? addVenn(ctx, item, place) : null
+      }
+      if (graph.typeId === 'ishikawa') {
+        const item = id && find(id)
+        return item ? addCause(ctx, item, place, op.text) : null
+      }
+      if (graph.typeId === 'treeview') {
+        const item = id && find(id)
+        return item ? addTreeItem(ctx, item, place, op.text) : null
+      }
       if (id) return addItemAt(ctx, place, id, op.text)
       const anchorIndex = graph.items.length && graph.typeId !== 'requirement'
         ? itemLines(graph.items[graph.items.length - 1]).at(-1)!
@@ -255,9 +347,19 @@ export function compileLineItemOp(
       }
     }
     case 'li.deleteItem': {
+      if (graph.typeId === 'wardley') return null
+      if (graph.typeId === 'cynefin') return null
+      if (graph.typeId === 'venn') return null
+      if (graph.typeId === 'ishikawa') return null
+      if (graph.typeId === 'treeview') return null
       const item = find(op.itemId)
       const edits = item && removeItem(ctx, item)
       return edits && { edits }
+    }
+    case 'li.connect': {
+      if (graph.typeId !== 'wardley') return null
+      const source = find(op.source), target = find(op.target)
+      return source && target ? connectWardley(ctx, source, target) : null
     }
   }
 }

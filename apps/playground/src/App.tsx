@@ -14,14 +14,6 @@ import { MonacoPane } from './MonacoPane'
 import { useResizablePanel } from './hooks/useResizablePanel'
 import { SAMPLES } from '../../js-playground/src/samples'
 
-let zenumlReady: Promise<boolean> | null = null
-function ensureZenuml(): Promise<boolean> {
-  zenumlReady ??= import('@mermaid-js/mermaid-zenuml')
-    .then(async (m) => (await mermaid.registerExternalDiagrams([m.default]), true))
-    .catch(() => false)
-  return zenumlReady
-}
-
 /** the playground's dark mermaid theme, built on mermaid's `base` theme */
 const INK_THEME = {
   darkMode: true,
@@ -121,9 +113,9 @@ const INK_THEME = {
   commitLabelBackground: '#111111',
 }
 
-function themeConfig(theme: string) {
+function themeConfig(theme: string, typeId?: string) {
   return theme === 'ink'
-    ? { theme: 'base', themeVariables: INK_THEME }
+    ? { theme: 'base', themeVariables: typeId === 'eventmodeling' ? { ...INK_THEME, emTextColor: '#171717', emSwimlaneLabelColor: '#171717', emRelationStroke: '#303030', emArrowhead: '#303030' } : INK_THEME }
     : { theme, themeVariables: {} }
 }
 
@@ -142,15 +134,9 @@ export default function App() {
   const [sampleIndex, setSampleIndex] = useState(0)
   const [theme, setTheme] = useState('ink')
   const [readOnly, setReadOnly] = useState(false)
-  const [zenumlOk, setZenumlOk] = useState(false)
   const [panelWidth, setPanelWidth] = useState<number | null>(null)
 
   const sample = SAMPLES[sampleIndex]
-  useEffect(() => {
-    if (sample.typeId === 'zenuml') void ensureZenuml().then(setZenumlOk)
-  }, [sample])
-
-  const waitForZenuml = sample.typeId === 'zenuml' && !zenumlOk
 
   return (
     <div className="app">
@@ -191,16 +177,14 @@ export default function App() {
             <span><i className="dot render" /> render</span>
           </div>
         </aside>
-        {!waitForZenuml && (
-          <Workspace
-            key={sampleIndex}
-            code={sample.code}
-            theme={theme}
-            readOnly={readOnly}
-            panelWidth={panelWidth}
-            onPanelWidthChange={setPanelWidth}
-          />
-        )}
+        <Workspace
+          key={sampleIndex}
+          code={sample.code}
+          theme={theme}
+          readOnly={readOnly}
+          panelWidth={panelWidth}
+          onPanelWidthChange={setPanelWidth}
+        />
       </div>
     </div>
   )
@@ -236,32 +220,38 @@ function Workspace({ code, theme, readOnly, panelWidth, onPanelWidthChange }: Wo
     setStatus(view.renderError)
     return view.on('render', () => setStatus(view.renderError))
   }, [view])
+  useEffect(() => view?.on('toolChange', setToolState), [view])
 
   const setTool = (t: Tool) => {
     view?.setTool(t)
-    setToolState(t)
+    setToolState(view?.currentTool ?? t)
   }
 
   const typeInfo = editor.result.typeInfo
   const editable = typeInfo?.capability === 'edit' && !readOnly
+  useEffect(() => {
+    if (['zenuml', 'agentflow', 'eventmodeling'].includes(typeInfo?.id ?? '') && tool === 'connect') {
+      view?.setTool('select')
+      setToolState('select')
+    }
+  }, [typeInfo?.id, tool, view])
 
   return (
     <div className="workspace" {...workspaceProps}>
       <main className="main">
         <div className={`toolbar${editable ? '' : ' disabled'}`}>
           <button className={tool === 'select' ? 'primary' : ''} onClick={() => setTool('select')}>Select</button>
-          <button className={tool === 'connect' ? 'primary' : ''} onClick={() => setTool('connect')}>Connect</button>
+          <button disabled={['zenuml', 'agentflow', 'eventmodeling'].includes(typeInfo?.id ?? '') || (typeInfo?.id === 'wardley' && !editor.result.lineItems?.connectable)} className={tool === 'connect' && !['zenuml', 'agentflow', 'eventmodeling'].includes(typeInfo?.id ?? '') && (typeInfo?.id !== 'wardley' || !!editor.result.lineItems?.connectable) ? 'primary' : ''} onClick={() => setTool('connect')}>Connect</button>
           <TypeTools editor={editor} view={view} />
           <span className="spacer" />
-          <button disabled={!editor.selection.length} className="danger" onClick={() => editor.deleteEntities(editor.selection)}>Delete</button>
+          <button disabled={!editable || !editor.canDeleteEntities(editor.selection)} className="danger" onClick={() => editor.deleteEntities(editor.selection)}>Delete</button>
           <button disabled={!editor.canUndo} onClick={() => editor.undo()}>Undo</button>
           <button disabled={!editor.canRedo} onClick={() => editor.redo()}>Redo</button>
         </div>
         <MermaidCanvas
           editor={editor}
           mermaid={mermaid}
-          mermaidConfig={{ securityLevel: 'loose', ...themeConfig(theme) }}
-          accentColor="#69a3ff"
+          mermaidConfig={themeConfig(theme, typeInfo?.id)}
           readOnly={readOnly}
           onReady={setView}
           className="canvas"
@@ -390,7 +380,7 @@ function TypeTools({ editor, view }: { editor: MermaidWysiwygEditor; view: Merma
   if (typeId === 'gantt') {
     return <button onClick={() => openEditorSoon(editor.dispatch({ type: 'gantt.addTask' })?.created)}>+ Task</button>
   }
-  if (editor.result.lineItems) {
+  if (editor.result.lineItems?.addTemplate) {
     return <button onClick={() => openEditorSoon(editor.dispatch({ type: 'li.addItem' })?.created)}>+ Item</button>
   }
   return null

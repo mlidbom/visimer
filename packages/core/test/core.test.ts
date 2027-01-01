@@ -21,6 +21,9 @@ describe('generic CST', () => {
   it('detects all registered diagram types by header', () => {
     const headers: Record<string, string> = {
       flowchart: 'flowchart LR',
+      swimlane: 'swimlane-beta LR',
+      agentflow: 'agentflow-beta LR',
+      eventmodeling: 'eventmodeling',
       sequence: 'sequenceDiagram',
       class: 'classDiagram',
       state: 'stateDiagram-v2',
@@ -32,9 +35,11 @@ describe('generic CST', () => {
       requirement: 'requirementDiagram',
       gitgraph: 'gitGraph',
       c4: 'C4Context',
+      c4beta: 'c4-beta context',
       mindmap: 'mindmap',
       timeline: 'timeline',
       zenuml: 'zenuml',
+      usecase: 'usecase-beta',
       sankey: 'sankey-beta',
       xychart: 'xychart-beta',
       block: 'block-beta',
@@ -43,6 +48,14 @@ describe('generic CST', () => {
       architecture: 'architecture-beta',
       radar: 'radar-beta',
       treemap: 'treemap-beta',
+      json: 'json-beta',
+      yaml: 'yaml-beta',
+      railroad: 'railroad-ebnf-beta',
+      treeview: 'treeView-beta',
+      ishikawa: 'ishikawa-beta',
+      venn: 'venn-beta',
+      cynefin: 'cynefin-beta',
+      wardley: 'wardley-beta',
     }
     expect(Object.keys(headers).sort()).toEqual(DIAGRAM_TYPES.map((t) => t.id).sort())
     for (const [id, header] of Object.entries(headers)) {

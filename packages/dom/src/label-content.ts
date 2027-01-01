@@ -1,4 +1,4 @@
-import { editLabelSource, labelDisplayText } from '@visimer/core'
+import { editLabelSource, labelDisplayText } from '@visimer/core/base'
 import { hasInlineCaption } from './inline-caption'
 import { decodeEntities, markdownRuns, sameRuns, writeMarkdown, type MarkdownChar } from './markdown-label'
 
@@ -203,6 +203,11 @@ function content(label: HTMLElement): string {
     result += content(node)
   }
   return result
+}
+
+export function literalLabelText(label: HTMLElement) {
+  if (label.childNodes.length === 1 && label.firstChild instanceof HTMLBRElement) return ''
+  return content(label)
 }
 
 export function labelRuns(label: HTMLElement) {

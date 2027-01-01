@@ -1,15 +1,21 @@
-import { certainIds, mapOffset, type ChangeEvent, type EditorOp, type IdRemap, type MermaidWysiwygEditor, type ParseResult } from '@visimer/core'
+import { certainIds, mapOffset } from '@visimer/core/base'
+import type { ChangeEvent, EditorOp, IdRemap, MermaidWysiwygEditor, ParseResult } from '@visimer/core'
 import type { LabelPreview } from './drawn-label'
+import { sameEventFrame } from './eventmodeling-identity'
+import { keepZenUmlFormatting, sameZenUmlTarget } from './zenuml-target'
 
 export type CanvasEdit =
   | { op: EditorOp; label?: Omit<LabelPreview, 'op' | 'parsed'> }
   | { batch: readonly EditorOp[] }
   | { ids: readonly string[] }
 
-export type CanvasPreview = string | LabelPreview | null
+export type CanvasPreview = string | LabelPreview | { parsed: ParseResult; ids: readonly string[] } | null
 
 export function previewEdit(editor: MermaidWysiwygEditor, edit: CanvasEdit): CanvasPreview {
-  if ('ids' in edit) return editor.previewDelete(edit.ids)
+  if ('ids' in edit) {
+    const parsed = editor.previewDeleteResult(edit.ids)
+    return parsed && { parsed, ids: edit.ids }
+  }
   if ('batch' in edit) return editor.previewBatch(edit.batch)
   const { op, label } = edit
   if (!label || op.type === 'pie.setValue') return editor.preview(op)
@@ -44,7 +50,9 @@ export function remapSelection(ids: readonly string[], mapping: IdRemap): string
 
 export function rebaseEdit(edit: CanvasEdit, before: ParseResult, change: ChangeEvent): CanvasEdit | null {
   if (change.sourceReplaced) return null
-  const certain = change.origin === 'external' ? certainIds(before, change.result, change.idRemap, change.edits) : change.idRemap
+  const outsidePrecise = (before.typeInfo?.id === 'cynefin' && (change.origin === 'code' || change.origin === 'api')) || before.typeInfo?.id === 'wardley'
+  const base = change.origin === 'external' || outsidePrecise ? certainIds(before, change.result, change.idRemap, change.edits) : change.idRemap
+  const certain = keepZenUmlFormatting(before, change.result, change.idRemap, base)
   if ('ids' in edit) {
     const ids = remapSelection(edit.ids, certain)
     return ids && { ids }
@@ -63,15 +71,45 @@ export function rebaseEdit(edit: CanvasEdit, before: ParseResult, change: Change
 }
 
 function rebaseOp(op: EditorOp, before: ParseResult, change: ChangeEvent, ids: IdRemap): EditorOp | null {
+  if (before.lineItems?.typeId === 'eventmodeling' && change.origin !== 'canvas') {
+    const id = 'itemId' in op ? op.itemId : op.type === 'eventmodeling.addFrame' ? op.after : op.type === 'li.addItem' ? op.after ?? op.childOf : undefined
+    const next = id && ids.get(id)
+    if (!id || !next || !sameEventFrame(before, change.result, id, next)) return null
+  }
+  if (op.type === 'eventmodeling.addFrame') {
+    const after = ids.get(op.after)
+    return after ? { ...op, after } : null
+  }
+  if (op.type === 'railroad.setTerminal' || op.type === 'railroad.addAlternative') return change.origin === 'external' ? null : ids.get(op.id) === op.id ? op : null
+  const sameItem = (oldId: string, newId: string) => {
+    const prior = before.lineItems?.items.find(item => item.entityId === oldId)?.text
+    const next = change.result.lineItems?.items.find(item => item.entityId === newId)?.text
+    return before.lineItems?.typeId === 'zenuml' ? sameZenUmlTarget(prior, next)
+      : before.lineItems?.typeId === 'wardley' ? typeof prior === 'string' && typeof next === 'string' && prior.split('%%', 1)[0].trimEnd() === next.split('%%', 1)[0].trimEnd() : prior === next
+  }
+  if (op.type === 'json.setScalar' || op.type === 'json.addProperty' || op.type === 'yaml.setScalar' || op.type === 'yaml.addProperty' || op.type === 'yaml.addItem') {
+    return change.origin === 'external' ? null : ids.get(`json:${op.path}`) === `json:${op.path}` ? op : null
+  }
   const named = (prefix: string, id: string) => {
     const next = ids.get(prefix + ':' + id)
     return next?.startsWith(prefix + ':') ? next.slice(prefix.length + 1) : null
+  }
+  if (op.type === 'agentflow.addTask') {
+    if (change.origin === 'external') return null
+    const flow = named('subgraph', op.flow)
+    return flow === null ? null : { ...op, flow }
   }
   const row = (index: number, allowCellChange = false) => {
     const line = before.lines[index]
     if (!line || change.edits.some(e => e.start <= line.start && e.end >= line.end && !e.text)) return
     const offset = mapOffset(line.start, change.edits)
     return change.result.lines.find(l => l.start === offset && (allowCellChange || l.text === line.text))?.index
+  }
+  if (op.type === 'swimlane.addStep' || op.type === 'swimlane.addLane') {
+    if (change.origin === 'external') return null
+    const anchor = named('subgraph', op.type === 'swimlane.addStep' ? op.lane : op.after)
+    if (anchor === null) return null
+    return op.type === 'swimlane.addStep' ? { ...op, lane: anchor } : { ...op, after: anchor }
   }
   if ('edgeId' in op) {
     const edgeId = ids.get(op.edgeId)
@@ -92,9 +130,8 @@ function rebaseOp(op: EditorOp, before: ParseResult, change: ChangeEvent, ids: I
   if ('itemId' in op) {
     const itemId = ids.get(op.itemId)
     if (!itemId) return null
-    if (op.type === 'li.setLine') {
-      const line = (result: ParseResult, id: string) => result.lineItems?.items.find(item => item.entityId === id)?.text
-      if (line(before, op.itemId) !== line(change.result, itemId)) return null
+    if (op.type === 'li.setLine' || ['usecase', 'c4beta', 'zenuml'].includes(before.lineItems?.typeId ?? '')) {
+      if (!sameItem(op.itemId, itemId)) return null
     }
     return { ...op, itemId }
   }
@@ -103,7 +140,14 @@ function rebaseOp(op: EditorOp, before: ParseResult, change: ChangeEvent, ids: I
     const id = op[place]
     if (!id) return op
     const next = ids.get(id)
-    return next ? { ...op, [place]: next } : null
+    if (!next) return null
+    if (['usecase', 'c4beta', 'zenuml'].includes(before.lineItems?.typeId ?? '') && !sameItem(id, next)) return null
+    return { ...op, [place]: next }
+  }
+  if (op.type === 'li.connect') {
+    const mapped = remapSelection([op.source, op.target], ids)
+    if (!mapped || !sameItem(op.source, mapped[0]) || !sameItem(op.target, mapped[1])) return null
+    return { ...op, source: mapped[0], target: mapped[1] }
   }
   if (op.type === 'gantt.addTask') {
     if (!op.after) return op

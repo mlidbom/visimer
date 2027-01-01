@@ -14,6 +14,28 @@ editor.code // 'flowchart TD\n  A[Start] --> B'
 editor.undo()
 ```
 
+The root import includes all editing engines. To include just the engines you need, import `DiagramEditor` from `@visimer/core/base` and select modules under `@visimer/core/diagrams/*`:
+
+```ts
+import { DiagramEditor } from '@visimer/core/base'
+import { flowchart } from '@visimer/core/diagrams/flowchart'
+import { sequence } from '@visimer/core/diagrams/sequence'
+
+const editor = new DiagramEditor({ code: 'flowchart LR\n  A --> B' }, [flowchart, sequence])
+```
+
+Other modules are `agentflow`, `swimlane`, `class` (exports `classDiagram`), `er`, `gantt`, `json`, `yaml`, `railroad`, `pie`, `state` and `lineItems` (named exports such as `mindmap` and `timeline`). Unselected types have no graph. For a browser canvas, use `createEditor` from `@visimer/dom` for automatic loading or `@visimer/dom/slim` for explicit selection.
+
+Agentflow supports `agentflow.addTask` with a `flow` ID for a selected, unambiguous flow. Unsupported or ambiguous operations return `null`.
+
+Event Modeling frames appear in `editor.result.lineItems`. `li.setLabel` renames an unambiguous frame identifier; `eventmodeling.addFrame` with the final frame's `after` ID and `kind` set to `cmd`, `evt`, `rmo`, `ui` or `pcr` appends an independent reset frame; omit `kind` to copy the selected frame's kind, or supply an optional `name` identifier. Unsupported source, repeated identifiers and ambiguous edits return `null`.
+
+Wardley components and anchors appear in `editor.result.lineItems.items`. Use their `entityId` values as `itemId` for `li.setLabel` or `li.setPosition`, as `after` for `li.addItem`, and as `source` and `target` for `li.connect`. For `li.setPosition`, pass `axis: 'visibility' | 'evolution'` and a string `value` from `0` to `1`; invalid inputs return `null`. Wardley's optional `lineItems.connectable` reports whether any distinct, non-coincident ordered pair remains unconnected. Its `wardleyLinks` contains existing directed pairs by component name. These fields are Wardley-specific; their absence does not imply other diagram types cannot connect. Unsupported or ambiguous maps remain view-only.
+
+YAML operations `yaml.setScalar`, `yaml.addProperty`, and `yaml.addItem` take a source path such as `users[0].name` or `$` for the root. Created entity IDs use the same path prefixed with `json:`; omit that prefix when dispatching an operation. Unsupported or ambiguous edits return `null`.
+
+Railroad operations `railroad.setTerminal` and `railroad.addAlternative` take the generated terminal `id` from `editor.result.railroad.terminals` (for example, `railroad:rule:0`). Unsupported or ambiguous edits return `null`.
+
 The headless editor is synchronous. With a canvas attached, use the same
 `undo()` and `redo()` methods. Undo can cancel a submitted edit before it
 changes the source. The optional `historyChange` event reports
@@ -32,8 +54,10 @@ The canvas also publishes with `{ unchecked: true }` when it must write before
 its check finishes, then calls `confirm`; until then, Undo treats the write as
 pending and Redo resubmits it for validation. A listener that throws no longer
 keeps the other listeners from hearing an event; a call from your own code
-still throws its error. The canvas runs its writes in `isolateListeners`, where
-the error is thrown again from a microtask instead, so the canvas carries on.
+still throws its error. Canvas writes and the asynchronous `prepared` event
+use `isolateListeners`, which rethrows listener errors from a microtask. A
+`prepared` listener's error is not a failed module import and does not reject
+`prepare()`. The event fires once per newly loaded type, not on every type switch.
 Hosts using `@visimer/dom` do not register writes themselves.
 
 ## Bring your own code editor

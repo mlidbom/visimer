@@ -1,28 +1,20 @@
+import { CanvasEditor, type CanvasDiagram } from './diagram'
 import { DiagramOverview } from './overview'
-import {
-  certainIds,
-  edgeAnimationFor,
-  type MermaidWysiwygEditor,
-  MESSAGE_OPS,
-  PARTICIPANT_TYPES,
-  type Diagnostic,
-  type EdgeAnimation,
-  type EdgeArrow,
-  type EdgeLine,
-  type EditSession,
-  type EditorOp,
-  type ErAttributeCell,
-  type FlowCurve,
-  type IdRemap,
-  type MessageOp,
-  type OpResult,
-  type ParseResult,
-  type ParticipantType,
-  type SequenceGraph,
-  type ShapeId,
-  type TextEdit,
-  applyEdits,
-  mapOffset,
+import { certainIds, applyEdits, mapOffset } from '@visimer/core/base'
+import type {
+  MermaidWysiwygEditor,
+  Diagnostic,
+  EdgeArrow,
+  EdgeLine,
+  EditSession,
+  EditorOp,
+  ErAttributeCell,
+  IdRemap,
+  OpResult,
+  ParseResult,
+  SequenceGraph,
+  ShapeId,
+  TextEdit,
 } from '@visimer/core'
 import { markHatching, type Correlation, type SequenceCorrelation } from './correlate'
 import {
@@ -33,14 +25,13 @@ import {
   Popover,
   POPOVER_CSS,
   type PopoverAction,
-  type PopoverPanelItem,
-  type PopoverPanelSection,
 } from './popover'
 import { ICONS } from './icons'
-import { mermaidAdapter, type RendererAdapter } from './renderer'
+import { mermaidAdapter, validateSource, type RendererAdapter } from './renderer'
+import { failure, publishDiagnostics, warnings, withWarnings } from './diagnostics'
 import { renderedMermaidMajor } from './mermaid-version'
 import {
-  drawnForm, drawnMarkdownAgrees, drawnTags, drawsEmphasis, editShownTags, holdsWhole, isMarkdown, markdownCheck, labelText, markdownSource, populateFromDrawing, populateLabel, readLabel, readsDrawnMarkdown, visibleText, withoutTags,
+  drawnForm, drawnMarkdownAgrees, drawnTags, drawsEmphasis, editShownTags, holdsWhole, isMarkdown, markdownCheck, labelText, literalLabelText, markdownSource, populateFromDrawing, populateLabel, readLabel, readsDrawnMarkdown, visibleText, withoutTags,
   type LabelMode,
 } from './label-content'
 import { transplantGeometry } from './live-layout'
@@ -55,92 +46,12 @@ import { LIVE_COMMIT_MS } from './live-commit'
 import { longestBlock, previewPace } from './preview-pace'
 import { ownFill, WaitingLabel } from './waiting-label'
 import { alreadyApplied, applyEdit, remapSelection, type CanvasEdit } from './canvas-edit'
+import { certainEventFrames } from './eventmodeling-identity'
+import { keepZenUmlFormatting, sameZenUmlTarget } from './zenuml-target'
 
 interface RowTarget {
   line: number
   read(result: ParseResult, line: number): string | null
-}
-
-/** default swatches offered in the color panels (works on light and dark themes) */
-export const COLOR_PALETTE = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#06b6d4', '#6366f1', '#d946ef', '#64748b']
-
-// ---------- edge popover previews + read-back helpers ----------
-
-/** SVG preview of the arrow-head combination for the Arrow picker cells. */
-function arrowHeadSvg(line: EdgeLine, start: EdgeArrow, end: EdgeArrow): string {
-  const dash = line === 'dotted' ? 'stroke-dasharray="2 2"' : line === 'invisible' ? 'stroke-dasharray="1 3" opacity="0.5"' : ''
-  const w = line === 'thick' ? '2.5' : '1.5'
-  const x1 = start === 'open' ? 4 : 8
-  const x2 = end === 'open' ? 28 : 24
-  const headStart = arrowHeadMark(start, 'start')
-  const headEnd = arrowHeadMark(end, 'end')
-  return `<svg viewBox="0 0 32 16" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">
-    <line x1="${x1}" x2="${x2}" y1="8" y2="8" ${dash} />
-    ${headStart}${headEnd}
-  </svg>`
-}
-
-/** Inline mark for one end of an arrow preview. `side` selects orientation. */
-function arrowHeadMark(kind: EdgeArrow, side: 'start' | 'end'): string {
-  if (kind === 'open') return ''
-  if (kind === 'circle') {
-    const cx = side === 'start' ? 4 : 28
-    return `<circle cx="${cx}" cy="8" r="2" fill="currentColor" stroke="none" />`
-  }
-  if (kind === 'cross') {
-    const cx = side === 'start' ? 4 : 28
-    return `<path d="M${cx - 2},6 L${cx + 2},10 M${cx - 2},10 L${cx + 2},6" />`
-  }
-  // filled triangle for `arrow`
-  if (side === 'start') return `<path d="M8,4 L2,8 L8,12 Z" fill="currentColor" stroke="none" />`
-  return `<path d="M24,4 L30,8 L24,12 Z" fill="currentColor" stroke="none" />`
-}
-
-/** SVG preview of a stroke style — no arrow heads, wide enough to see dash. */
-function strokeSvg(line: EdgeLine): string {
-  const dash = line === 'dotted' ? 'stroke-dasharray="3 3"' : line === 'invisible' ? 'stroke-dasharray="1 3" opacity="0.35"' : ''
-  const w = line === 'thick' ? '3' : '1.5'
-  return `<svg viewBox="0 0 32 16" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round">
-    <line x1="4" x2="28" y1="8" y2="8" ${dash} />
-  </svg>`
-}
-
-function curveSvg(curve: FlowCurve): string {
-  const path = {
-    linear: 'M3,16 L29,4',
-    rounded: 'M3,16 H12 Q16,16 16,12 V8 Q16,4 20,4 H29',
-    step: 'M3,16 H16 V4 H29',
-    natural: 'M3,16 Q16,-7 29,16',
-    basis: 'M3,16 C16,16 16,4 29,4',
-  }[curve]
-  return `<svg viewBox="0 0 32 20" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-    <path d="${path}" />
-  </svg>`
-}
-
-/** SVG preview for the animation-speed picker; `none` gets a slashed circle. */
-function animSvg(v: EdgeAnimation): string {
-  if (v === 'none') {
-    return `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-      <circle cx="12" cy="12" r="9" /><line x1="6" x2="18" y1="18" y2="6" />
-    </svg>`
-  }
-  // filled arc suggesting motion; `fast` fills more of the circle
-  const arc = v === 'fast' ? 'M12,3 A9,9 0 0,1 12,21 A9,9 0 0,1 6,5' : 'M12,3 A9,9 0 0,1 20,17'
-  return `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-    <circle cx="12" cy="12" r="9" opacity="0.35" /><path d="${arc}" />
-  </svg>`
-}
-
-function readFlowCurve(value: unknown, modern: boolean): FlowCurve | null {
-  if (value === 'linear' || value === 'step' || value === 'rounded') return value
-  if (value === 'stepBefore' || value === 'stepAfter') return 'step'
-  if (modern) {
-    if (typeof value !== 'string' || !/^(basis|natural|bumpX|bumpY|cardinal|catmullRom|monotoneX|monotoneY)$/.test(value)) return 'rounded'
-    return 'basis'
-  }
-  if (value === 'natural') return 'natural'
-  return value == null || value === 'basis' ? 'basis' : null
 }
 
 function injectAnimationKeyframes(svg: SVGElement): void {
@@ -215,15 +126,9 @@ type LabelSubmission = {
   interrupted?: boolean
 }
 
-const ADD_TITLES: Record<string, { childOf?: string; after?: string }> = {
-  mindmap: { childOf: 'Add child (Tab)', after: 'Add sibling (Shift+Enter)' },
-  kanban: { childOf: 'Add card', after: 'Add card below' },
-  timeline: { after: 'Add event' },
-}
-
 const RESUBMIT_LIMIT = { cancels: 2, ms: 1000 }
 
-type AnchorPick = { entityId: string; index: number; point?: { x: number; y: number }; value?: boolean }
+type AnchorPick = { entityId: string; index: number; point?: { x: number; y: number }; value?: boolean; relatedId?: string }
 
 interface Tap {
   target?: Element
@@ -430,6 +335,7 @@ function liveLabelTarget(target: Element, owner?: Element, editedSibling = false
 }
 
 const DRAWN_DIFFERENTLY = 'This label is drawn differently from its source. Edit it in the diagram source instead.'
+const EDITOR_UNAVAILABLE = 'Editing is unavailable. Reload the page to try again.'
 
 function drawnLabel(anchor: Element) {
   if (anchor instanceof HTMLElement || anchor.matches('text')) return wholeLabel(anchor)
@@ -892,7 +798,8 @@ function placeCaretAt(root: Element, offset: number, extend = false) {
  * Renders through mermaid itself (full fidelity) and overlays interaction:
  * click-select, drag-to-connect, double-click inline label editing.
  */
-export class MermaidCanvasView {
+export class CanvasView {
+  private activeDiagram?: CanvasDiagram
   readonly editor: MermaidWysiwygEditor
   readonly container: HTMLElement
   private readonly mermaid?: MermaidLike
@@ -906,6 +813,7 @@ export class MermaidCanvasView {
   private correlation: Correlation<Element> | null = null
   private seqCorrelation: SequenceCorrelation<SVGGeometryElement> | null = null
   private popover: Popover
+  private closeJsonPrompt?: () => void
   private plusButtons: HTMLElement[] = []
   private plusMenu: HTMLElement | null = null
   private hoveredLifeline: string | null = null
@@ -934,9 +842,13 @@ export class MermaidCanvasView {
   private renderTimer: ReturnType<typeof setTimeout> | null = null
   private rendering: Promise<void> | null = null
   private lastRenderedCode = ''
+  private drawn: { code: string; warnings: Diagnostic[] } | null = null
+  private readonly published = new Set<Diagnostic>()
+  private validationSeq = 0
   private disposers: Array<() => void> = []
   private listeners = new Map<keyof ViewEventMap, Set<(p: never) => void>>()
   private connectSource: string | null = null
+  private readonly connectChanged = new Set<string>()
   private suppressNextClick = false
   private readonly pressHistory = new PressHistory()
   private backgroundPress?: PointerEvent
@@ -987,6 +899,7 @@ export class MermaidCanvasView {
   private revealOverlay: (() => void) | null = null
   private overlayPreview = false
   private chartPreviewCode: string | null = null
+  private chartWarnings: Diagnostic[] = []
   private inlineHidden: { el: HTMLElement | SVGElement; prevVisibility: string }[] = []
   private pendingEditEntity: string | null = null
   private pendingEditLine = false
@@ -1029,7 +942,8 @@ export class MermaidCanvasView {
   private previewPause: ReturnType<typeof setTimeout> | null = null
   private waiting: WaitingLabel | null = null
   private codeSeen = ''
-  private lastError: string | null = null
+  private lastError: { code: string; diagnostics: Diagnostic[] } | null = null
+  private editingUnavailable = false
   /** a render was requested while an in-place edit was typing; applied on finish */
   private renderHeldByEdit = false
   private overlayLive: { history: EditSession | null; stop: () => void; write: () => void } | null = null
@@ -1061,7 +975,9 @@ export class MermaidCanvasView {
   private awaitingFonts = false
   private destroyed = false
 
-  constructor(options: ViewOptions | RendererViewOptions) {
+  constructor(options: ViewOptions | RendererViewOptions,
+    private readonly lookup?: (id: string) => CanvasDiagram | Promise<CanvasDiagram> | undefined,
+  ) {
     if (Boolean(options.mermaid) === Boolean(options.renderer)) {
       throw new Error('MermaidCanvasView: pass exactly one of `mermaid` or `renderer`')
     }
@@ -1105,7 +1021,7 @@ export class MermaidCanvasView {
     this.errorBadge.className = 'mw-error-badge'
     this.errorBadge.style.display = 'none'
     this.container.append(this.svgHost, this.overlayHost, this.errorBadge)
-    this.popover = new Popover(this.overlayHost, (id, title, panel) => this.chooseAction(id, title, panel))
+    this.popover = new Popover(this.overlayHost, (id, title, panel, targetId) => this.chooseAction(id, title, panel, targetId))
     this.heldCaret = new HeldCaret(() => this.viewport)
 
     this.renderer = options.renderer ?? mermaidAdapter(options.mermaid, options.mermaidConfig)
@@ -1131,6 +1047,9 @@ export class MermaidCanvasView {
     this.resultSeen = this.editor.result
     this.disposers.push(
       () => document.removeEventListener('focusin', trackFocus, true),
+      this.editor.on('prepared', () => {
+        if (this.editingUnavailable && !this.rendering) void this.render()
+      }),
       this.editor.on('external', code => {
         if (this.press?.editing) this.cancelPress()
         if (code === this.editor.code) {
@@ -1145,14 +1064,70 @@ export class MermaidCanvasView {
         }
       }),
       this.editor.on('change', ({ origin, code, edits, idRemap, sourceReplaced, result }) => {
+        if (this.editor.result !== result) return
+        if ((['agentflow', 'eventmodeling'].includes(result.typeInfo?.id ?? '') || (result.typeInfo?.id === 'wardley' && !result.lineItems?.connectable)) && this.tool === 'connect') {
+          if (this.connectSource) this.announceInterruption()
+          this.setTool('select')
+        }
         const before = this.codeSeen
         this.codeSeen = code
-        this.certainIds = origin === 'external' ? certainIds(this.resultSeen, result, idRemap, edits) : idRemap
+        const previousItems = this.resultSeen.lineItems
+        const preciseItems = previousItems && ['c4beta', 'zenuml', 'wardley'].includes(previousItems.typeId)
+        const nextItems = new Map(preciseItems ? result.lineItems?.items.map(item => [item.entityId, item.text]) ?? [] : [])
+        const changedPreciseItems = preciseItems && (origin !== 'canvas' || (previousItems.typeId === 'wardley' && !this.writes.causedBy(this)))
+          ? previousItems.items.filter(item => {
+              const next = nextItems.get(idRemap.get(item.entityId) ?? '')
+              return previousItems.typeId === 'zenuml' ? !sameZenUmlTarget(item.text, next)
+                : previousItems.typeId === 'wardley' ? item.text.split('%%', 1)[0].trimEnd() !== next?.split('%%', 1)[0].trimEnd() : item.text !== next
+            })
+          : []
+        if (this.connectSource) {
+          for (const id of [...this.connectChanged]) {
+            const next = idRemap.get(id)
+            if (next) this.connectChanged.add(next)
+          }
+          for (const item of changedPreciseItems) {
+            this.connectChanged.add(item.entityId)
+            const next = idRemap.get(item.entityId)
+            if (next) this.connectChanged.add(next)
+          }
+        }
+        for (const item of changedPreciseItems) {
+          this.changingIds.add(item.entityId)
+          const next = idRemap.get(item.entityId)
+          if (next) this.changingIds.add(next)
+        }
+        const previousConnect = previousItems?.items.find(item => item.entityId === this.connectSource)?.text
+        const nextConnect = result.lineItems?.items.find(next => next.entityId === idRemap.get(this.connectSource ?? ''))?.text
+        if (this.connectSource && (origin !== 'canvas' || (previousItems?.typeId === 'wardley' && !this.writes.causedBy(this))) && previousItems && ['usecase', 'c4beta', 'wardley'].includes(previousItems.typeId) &&
+          (previousItems.typeId === 'wardley' ? previousConnect?.split('%%', 1)[0].trimEnd() !== nextConnect?.split('%%', 1)[0].trimEnd() : previousConnect !== nextConnect)) {
+          this.cancelPress()
+          this.announceInterruption()
+        }
+        const outside = !this.writes.causedBy(this)
+        if (outside && previousItems?.typeId === 'wardley' && changedPreciseItems.length) this.popover.hide()
+        const outsidePrecise = (this.resultSeen.typeInfo?.id === 'cynefin' && (origin === 'code' || origin === 'api' || origin === 'external')) || (this.resultSeen.typeInfo?.id === 'wardley' && outside)
+        this.certainIds = origin === 'external' || outsidePrecise ? certainIds(this.resultSeen, result, idRemap, edits) : idRemap
+        if (!sourceReplaced) this.certainIds = keepZenUmlFormatting(this.resultSeen, result, idRemap, this.certainIds)
+        if (origin === 'external' && this.resultSeen.typeInfo?.id === 'agentflow') {
+          const certain = new Map(this.certainIds)
+          for (const group of this.resultSeen.flowchart?.subgraphs ?? []) certain.set(group.entityId, null)
+          this.certainIds = certain
+        }
+        if (outside && this.resultSeen.typeInfo?.id === 'eventmodeling') {
+          this.certainIds = certainEventFrames(this.resultSeen, result, this.certainIds)
+        }
+        if (changedPreciseItems.length) {
+          const certain = new Map(this.certainIds)
+          for (const item of changedPreciseItems) certain.set(item.entityId, null)
+          this.certainIds = certain
+        }
+        const eventModeling = this.resultSeen.typeInfo?.id === 'eventmodeling'
         this.resultSeen = result
         this.guessedIds = new Set([...this.guessedIds].flatMap(id => idRemap.get(id) ?? []))
         for (const [id, next] of idRemap) if (next && !this.certainIds.get(id)) this.guessedIds.add(next)
-        const outside = !this.writes.causedBy(this)
-        const kept = outside && !sourceReplaced && this.keepsLabel(idRemap, edits, before)
+        const activeId = this.inPlaceSession?.entityId ?? this.overlayEntity
+        const kept = outside && !sourceReplaced && !(outsidePrecise && activeId && !this.certainIds.get(activeId)) && !changedPreciseItems.some(item => item.entityId === this.overlayEntity || item.entityId === this.inPlaceSession?.entityId) && this.keepsLabel(eventModeling ? this.certainIds : idRemap, edits, before)
         const discarded = kept ? null : outside ? this.externalLoss(idRemap, edits, before) : this.refusedCaption()
         if (!kept && this.submission?.interrupted) this.writes.refused()
         const focus = document.activeElement
@@ -1165,8 +1140,8 @@ export class MermaidCanvasView {
           this.zoomTy + size.height * this.zoomScale <= this.viewport.clientHeight ? this.cameraRevision : null
         if (sourceReplaced) this.drawingReplaced = true
         this.pressHistory.change(idRemap, this.certainIds, this.drawingReplaced)
-        this.followQueuedEdits(idRemap, sourceReplaced, origin === 'external', outside && origin !== 'history')
-        this.removingEntities = this.remapTargets(idRemap, sourceReplaced, kept) && origin === 'canvas'
+        this.followQueuedEdits(eventModeling || outsidePrecise ? this.certainIds : idRemap, sourceReplaced, origin === 'external' || outsidePrecise || (eventModeling && outside), outside && (origin !== 'history' || previousItems?.typeId === 'wardley'), previousItems?.typeId)
+        this.removingEntities = this.remapTargets(eventModeling ? this.certainIds : idRemap, sourceReplaced, kept) && origin === 'canvas'
         if (kept) this.rebaseLabel()
         this.checkVisibilityAfterChange = origin === 'code' || origin === 'api' || origin === 'external'
         const [id] = this.editor.selection
@@ -1174,6 +1149,8 @@ export class MermaidCanvasView {
           id.startsWith('node:') && this.correlation && !this.correlation.nodes.has(id)) {
           this.pendingReveal = { id, code, camera: this.cameraRevision, created: true }
         }
+        if (this.editor.result === result) this.invalidateDiagnostics()
+        if (this.editor.result !== result) return
         this.scheduleRender(origin === 'canvas' || origin === 'history', origin === 'external')
         if (origin === 'history' && ownedFocus && id && document.activeElement === document.body) this.focusCanvas()
         if (discarded) {
@@ -1363,10 +1340,11 @@ export class MermaidCanvasView {
   }
 
   get renderError(): string | null {
-    return this.lastError
+    return this.lastError?.diagnostics[0]?.message ?? null
   }
 
   setTool(tool: Tool) {
+    if (tool === 'connect' && (['agentflow', 'eventmodeling'].includes(this.editor.result.typeInfo?.id ?? '') || (this.editor.result.typeInfo?.id === 'wardley' && !this.editor.result.lineItems?.connectable))) tool = 'select'
     this.tool = tool
     this.container.classList.toggle('mw-tool-connect', tool === 'connect')
     this.cancelConnect()
@@ -1379,7 +1357,7 @@ export class MermaidCanvasView {
       drawing: this.settledDrawing,
       shown: () => this.svg && this.lastRenderedCode && !this.chartPreviewCode && !this.overlayPreview && !this.drawingReplaced
         ? { code: this.lastRenderedCode, svg: this.svg } : null,
-      writable: () => !this.destroyed && !this.readOnly,
+      writable: () => !this.destroyed && !this.readOnly && !this.editingUnavailable,
       discardDraft: () => this.discardDraft(),
       lost: name => this.announceDiscard(name),
       undrawable: name => this.announce('Kept the edit to ' + name + ', but it cannot be applied safely. Fix it in the diagram source.'),
@@ -1455,9 +1433,13 @@ export class MermaidCanvasView {
   }
 
   setReadOnly(readOnly: boolean) {
+    this.closeJsonPrompt?.()
     const lost = readOnly ? this.externalLoss() : null
     this.readOnly = readOnly
+    if (this.editingUnavailable) this.setActionStatus('')
     this.container.classList.toggle('mw-readonly', readOnly)
+    this.syncWardleyKeyboard()
+    if (readOnly && document.activeElement instanceof Element && document.activeElement.matches('g.wardley-node[data-mw-entity]') && this.svg?.contains(document.activeElement)) this.focusCanvas()
     if (readOnly) {
       this.cancelPress()
       this.plusDragCleanup?.()
@@ -1468,6 +1450,15 @@ export class MermaidCanvasView {
     this.clearLifelineUi()
     this.updatePopover()
     if (lost) this.announceDiscard(lost)
+    if (!readOnly && this.editingUnavailable) void this.render()
+  }
+
+  private syncWardleyKeyboard() {
+    for (const node of this.svg?.querySelectorAll('g.wardley-node[data-mw-entity]') ?? []) {
+      node.setAttribute('tabindex', this.readOnly ? '-1' : '0')
+      if (this.readOnly) node.setAttribute('aria-disabled', 'true')
+      else node.removeAttribute('aria-disabled')
+    }
   }
 
   /** Replace the interaction hooks (bindings re-apply this when props change). */
@@ -1482,10 +1473,16 @@ export class MermaidCanvasView {
   /** Re-initialize mermaid with new config (e.g. theme) and re-render. */
   setMermaidConfig(config: Record<string, unknown>) {
     if (!this.mermaid) return
+    this.closeJsonPrompt?.()
     this.mermaidConfig = { ...this.mermaidConfig, ...config }
     this.renderer = mermaidAdapter(this.mermaid, this.mermaidConfig)
+    this.lastError = null
+    this.errorBadge.style.display = 'none'
+    this.chartPreviewCode = null
+    this.drawn = null
     this.mountWrites()
     this.lastRenderedCode = ''
+    this.invalidateDiagnostics()
     void this.render()
   }
 
@@ -1533,7 +1530,11 @@ export class MermaidCanvasView {
 
   private readonly growFromLabel = (e: KeyboardEvent) => {
     if (e.key !== 'Tab' || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || isCompositionKey(e) ||
-      this.editor.result.typeInfo?.id !== 'mindmap') return
+      !['mindmap', 'treeview', 'ishikawa'].includes(this.editor.result.typeInfo?.id ?? '')) return
+    if (['treeview', 'ishikawa'].includes(this.editor.result.typeInfo?.id ?? '')) {
+      const id = this.editor.selection[0]
+      if (!id || !this.editor.preview({ type: 'li.addItem', childOf: id })) return
+    }
     const label = this.openInput()
     if (!this.pendingInput && (this.overlayDraft?.line || !(label && e.target instanceof Node && label.contains(e.target)))) return
     e.preventDefault()
@@ -1968,6 +1969,7 @@ export class MermaidCanvasView {
         const label = this.inPlaceSession?.label
         if (!this.inPlaceSession && !this.inlineInput) {
           if (this.needsFit || this.followFit) this.fitView()
+          else if (resized && this.popover.isOpen) this.updatePopover()
           return
         }
         this.refitAfterEdit ||= this.followFit
@@ -2134,6 +2136,30 @@ export class MermaidCanvasView {
     return work
   }
 
+  private invalidateDiagnostics() {
+    this.renderSeq++
+    this.validationSeq++
+    if (this.published.size) publishDiagnostics(this.editor, this.published, [])
+  }
+
+  private drawnSuccessfully(code: string, warnings: Diagnostic[]) {
+    this.validationSeq++
+    this.drawn = { code, warnings }
+    publishDiagnostics(this.editor, this.published, warnings)
+    this.emit('render', { ok: true })
+  }
+
+  private editingSupport() {
+    const editor = this.editor
+    if (editor instanceof CanvasEditor) return editor.drawing ?? editor.prepare().then(() => editor.drawing)
+    const type = editor.result.typeInfo
+    if (!type) return
+    if (this.activeDiagram?.engine.id === type.id) return this.activeDiagram
+    const support = this.lookup?.(type.id)
+    if (!support || editor.diagram) return support
+    return Promise.all([editor.prepare(), support]).then(([prepared, diagram]) => prepared ? diagram : undefined)
+  }
+
   private async draw(): Promise<void> {
     if (this.destroyed || this.tearingDown) return
     if (this.renderTimer) {
@@ -2158,11 +2184,12 @@ export class MermaidCanvasView {
       this.changingIds.clear()
       this.guessedIds.clear()
       this.applySelectionStyles()
-      this.editor.isolateListeners(() => this.editor.setDiagnostics([]))
-      this.emit('render', { ok: true })
+      this.lastError = null
+      this.errorBadge.style.display = 'none'
+      this.drawnSuccessfully(code, this.chartWarnings)
       return
     }
-    if (code === this.lastRenderedCode && !this.guessedIds.size) {
+    if (code === this.lastRenderedCode && !this.guessedIds.size && !this.editingUnavailable) {
       this.removingEntities = false
       this.pressHistory.unchanged()
       if (this.drawingReplaced || this.changingIds.size) {
@@ -2173,19 +2200,24 @@ export class MermaidCanvasView {
       // an intervening failed parse can leave a stale error badge even though
       // the document is back to the last successfully rendered text (e.g. undo
       // right after a broken keystroke)
-      if (this.lastError) {
+      if (this.lastError || (!this.published.size && this.drawn?.warnings.length)) {
         this.lastError = null
         this.errorBadge.style.display = 'none'
-        this.editor.isolateListeners(() => this.editor.setDiagnostics([]))
+        if (!this.published.size) publishDiagnostics(this.editor, this.published, this.drawn?.warnings ?? [])
         this.emit('render', { ok: true })
       }
       return
     }
+    this.validationSeq++
     try {
+      const support = this.editingSupport()
+      const loading = support instanceof Promise ? support.catch((error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error)
+        return { message: 'Editing support could not be loaded: ' + reason }
+      }) : support
       const [diagram, block] = await longestBlock(() => this.renderer.render(code))
+      if (seq !== this.renderSeq || this.destroyed || code !== this.editor.code) return
       this.previewCost = block
-      if (seq !== this.renderSeq || this.destroyed) return
-      if (code !== this.editor.code) return
       // an in-place edit may have kept typing since the live commit this render
       // came from — snapshot the label's real text and caret before the swap
       // destroys them, then reinject below so no keystroke is lost
@@ -2210,23 +2242,43 @@ export class MermaidCanvasView {
       this.chartPreviewCode = null
       this.removingEntities = false
       this.releaseWaiting()
-      if (!this.drawingReplaced) this.pressHistory.capture(this.svg, code, this.overlayHost, this.popover.activeOwner)
+      const interactive = this.activeDiagram ? this.svg : null
+      const focusedWardley = document.activeElement instanceof Element && this.svg?.contains(document.activeElement)
+        ? document.activeElement.closest('g.wardley-node[data-mw-entity]')?.getAttribute('data-mw-entity') : null
+      const restoreWardley = focusedWardley && !this.drawingReplaced && !this.changingIds.has(focusedWardley)
+      if (!this.drawingReplaced) this.pressHistory.capture(interactive, code, this.overlayHost, this.popover.activeOwner)
       const inserted = insertDiagram(this.svgHost, diagram, this.renderer)
       if (!inserted) throw new Error('The renderer returned no SVG')
       this.svg = inserted
+      this.activeDiagram = undefined
+      this.lastError = null
+      this.errorBadge.style.display = 'none'
+      if (!midFlightSession && !this.inlineInput) this.takeBackPan()
+      if (this.panZoomEnabled) this.prepareSvgForPanZoom()
+      else inserted.style.maxWidth = '100%'
+      if (this.renderer.id === 'mermaid') injectAnimationKeyframes(inserted)
+      this.remeasureWhenFontsSettle()
+      const renderedWarnings = this.renderer.id === 'mermaid' ? warnings(code, diagram) : []
+      const reported = this.readOnly && loading instanceof Promise
+      if (loading instanceof Promise) this.lastRenderedCode = ''
+      if (reported) this.drawnSuccessfully(code, renderedWarnings)
+      const loaded = loading instanceof Promise ? await loading : loading
+      if (seq !== this.renderSeq || this.destroyed || code !== this.editor.code) return
+      this.activeDiagram = this.editor instanceof CanvasEditor ? this.editor.drawing : loaded && 'engine' in loaded ? loaded : undefined
+      const warning = !this.activeDiagram && loaded && 'message' in loaded ? loaded.message : undefined
+      this.editingUnavailable = !!warning
       this.lastRenderedCode = code
       this.drawingReplaced = false
       this.changingIds.clear()
       this.guessedIds.clear()
-      this.lastError = null
-      this.errorBadge.style.display = 'none'
       if (this.svg) {
-        if (!midFlightSession && !this.inlineInput) this.takeBackPan()
-        if (this.panZoomEnabled) this.prepareSvgForPanZoom()
-        else this.svg.style.maxWidth = '100%'
-        if (this.renderer.id === 'mermaid') injectAnimationKeyframes(this.svg)
         this.bindSvg()
-        this.writes.drew(this, code, this.svg)
+        if (focusedWardley && document.activeElement === document.body) {
+          const target = restoreWardley && !this.readOnly ? this.entityElement(focusedWardley) : null
+          if (target instanceof SVGElement) target.focus({ preventScroll: true })
+          else this.focusCanvas()
+        }
+        this.writes.drew(this, code, this.svg, this.activeDiagram)
         const reveal = this.pendingReveal
         this.pendingReveal = null
         if (reveal && reveal.code === code && reveal.camera === this.cameraRevision && !midFlightSession) {
@@ -2248,9 +2300,13 @@ export class MermaidCanvasView {
           }
         }
       }
-      this.editor.isolateListeners(() => this.editor.setDiagnostics([]))
-      this.emit('render', { ok: true })
-      this.remeasureWhenFontsSettle()
+      if (warning) {
+        const diagnostic: Diagnostic = { message: warning, span: null, severity: 'warning', source: 'core' }
+        renderedWarnings.push(diagnostic)
+        if (reported) publishDiagnostics(this.editor, this.published, [...this.published, diagnostic])
+      }
+      if (warning || this.actionStatus.textContent === EDITOR_UNAVAILABLE) this.setActionStatus('')
+      if (!reported) this.drawnSuccessfully(code, renderedWarnings)
       if (this.activeInPlaceSession()) {
         this.resumeInPlaceSession(liveEdit)
       } else if (this.pendingEditEntity) {
@@ -2259,14 +2315,15 @@ export class MermaidCanvasView {
         if (this.editor.entityExists(entity)) this.editEntity(entity, null, this.pendingEditLine)
       }
     } catch (err) {
-      if (seq !== this.renderSeq || this.destroyed) return
+      if (seq !== this.renderSeq || this.destroyed || code !== this.editor.code) return
       this.releaseWaiting()
-      const message = err instanceof Error ? err.message.split('\n')[0] : String(err)
-      this.lastError = message
+      const diagnostics = failure(code, this.renderer.id, err)
+      const message = diagnostics[0].message
+      this.lastError = { code, diagnostics }
+      this.validationSeq++
       this.errorBadge.textContent = `render error: ${message}`
       this.errorBadge.style.display = 'block'
-      const diag: Diagnostic = { message, span: null, severity: 'error', source: this.renderer.id }
-      this.editor.isolateListeners(() => this.editor.setDiagnostics([diag]))
+      publishDiagnostics(this.editor, this.published, diagnostics)
       this.emit('render', { ok: false, error: message })
     }
   }
@@ -2312,7 +2369,8 @@ export class MermaidCanvasView {
     const svg = this.svg
     if (!svg) return
     const { sequence } = parsed
-    this.correlation = correlateDiagram(svg, parsed, this.renderer)
+    this.correlation = correlateDiagram(svg, parsed, this.renderer, this.activeDiagram)
+    this.syncWardleyKeyboard()
     markHatching(svg)
     this.seqCorrelation = sequence ? this.correlateSequence(svg, sequence) : null
     this.overview?.invalidate()
@@ -2326,6 +2384,12 @@ export class MermaidCanvasView {
     svg.addEventListener('dblclick', (e) => {
       const hit = this.entityHitFromEvent(e)
       if (!this.redirectDouble(e, svg, hit)) this.onSvgDblClick(e, hit)
+    })
+    if (parsed.lineItems?.typeId === 'wardley') svg.addEventListener('focusin', event => {
+      const node = event.target instanceof Element ? event.target.closest('g.wardley-node[data-mw-entity]') : null
+      const id = node?.getAttribute('data-mw-entity')
+      if (!id || this.guessedIds.has(id) || !this.drawsSource()) return
+      this.editor.isolateListeners(() => this.editor.setSelection([id], 'canvas'))
     })
     if (this.lastTap) this.lastTap.redrawn = true
     if (this.press) this.press.redrawn = true
@@ -2370,8 +2434,8 @@ export class MermaidCanvasView {
   }
 
   private correlateSequence(svg: SVGSVGElement, sequence: SequenceGraph) {
-    const correlation = correlateEvents(svg, sequence, this.renderer)
-    this.lifelines.set(svg, correlation.lifelines)
+    const correlation = correlateEvents(svg, sequence, this.renderer, this.activeDiagram)
+    if (correlation) this.lifelines.set(svg, correlation.lifelines)
     return correlation
   }
 
@@ -2939,11 +3003,12 @@ export class MermaidCanvasView {
     // participants are NOT alt-drag connectable: a sequence message is an
     // ordered insertion, so connects go through the lifeline plus buttons,
     // which carry the insertion position (see showLifelinePlus)
-    const connectable =
+    const connectable = this.editor.result.typeInfo?.id !== 'agentflow' && (
       entity.startsWith('node:') ||
       entity.startsWith('state:') ||
       entity.startsWith('class:') ||
-      entity.startsWith('entity:')
+      entity.startsWith('entity:') ||
+      (entity.startsWith('item:') && ['usecase', 'c4beta', 'wardley'].includes(this.editor.result.lineItems?.typeId ?? '')))
     const wantConnect = this.tool === 'connect' || e.altKey
     if (connectable && wantConnect) {
       e.preventDefault()
@@ -3051,12 +3116,13 @@ export class MermaidCanvasView {
         ? 'state:'
         : source.startsWith('class:')
           ? 'class:'
-          : 'entity:'
+          : source.startsWith('item:') ? 'item:' : 'entity:'
     const target = this.releasedOver(e, drawing, el => this.entityOver(el, kind))
+    const changedTarget = !!target && this.connectChanged.has(target)
     this.cancelConnect()
     this.suppressNextClick = true
     this.focusCanvas()
-    if (this.stalePeleDiagram || (target && this.changingIds.has(target))) return this.explainRefusal('connect while the diagram updates')
+    if (this.stalePeleDiagram || changedTarget || (target && this.changingIds.has(target))) return this.explainRefusal('connect while the diagram updates')
     if (target && target !== source && kind === 'node:') {
       this.dispatch({
         type: 'connect',
@@ -3071,6 +3137,8 @@ export class MermaidCanvasView {
       this.dispatch({ type: 'cl.connect', source: source.slice(6), target: target.slice(6) }, 'connect these')
     } else if (target && target !== source && kind === 'entity:') {
       this.dispatch({ type: 'er.connect', source: source.slice(7), target: target.slice(7) }, 'connect these')
+    } else if (target && target !== source && kind === 'item:') {
+      this.dispatch({ type: 'li.connect', source, target }, 'connect these')
     } else {
       // no drag happened — treat as a plain click-select on the source node
       this.editor.isolateListeners(() => this.editor.setSelection([source], 'canvas'))
@@ -3094,6 +3162,7 @@ export class MermaidCanvasView {
   }
 
   private cancelConnect() {
+    this.connectChanged.clear()
     if (this.connectSource) {
       this.entityElement(this.connectSource)?.classList.remove('mw-connect-source')
     }
@@ -3130,7 +3199,7 @@ export class MermaidCanvasView {
     if (!target) return
     const showsSource = this.drawsSource()
     const owners = target.anchor && this.svg ? [...this.svg.querySelectorAll(`[data-mw-entity="${CSS.escape(entityId)}"]`)] : []
-    if (!target.line && target.anchor && showsSource && !showsLabel(owners.length ? owners : [target.anchor], target.anchor, target.current)) {
+    if (!entityId.startsWith('json:') && !target.line && target.anchor && showsSource && !showsLabel(owners.length ? owners : [target.anchor], target.anchor, target.current)) {
       this.announce(DRAWN_DIFFERENTLY)
       return
     }
@@ -3166,6 +3235,7 @@ export class MermaidCanvasView {
     if (flowchart && entityId.startsWith('node:')) {
       const node = flowchart.nodeById.get(entityId.slice(5))
       if (!node || node.embedded || node.attrLabel?.text === null || flowchart.unparsedMetadata.has(node.id)) return
+      if (['swimlane', 'agentflow'].includes(this.editor.result.typeInfo?.id ?? '') && this.editor.preview({ type: 'renameNode', id: node.id, label: node.label }) === null) return
       current = node.label
       written = current
       anchor = this.correlation?.nodes.get(entityId) ?? null
@@ -3175,6 +3245,7 @@ export class MermaidCanvasView {
     } else if (flowchart && entityId.startsWith('edge:')) {
       const edge = flowchart.edges.find((ed) => ed.entityId === entityId)
       if (!edge) return
+      if (this.editor.result.typeInfo?.id === 'agentflow' && this.editor.preview({ type: 'setEdgeLabel', edgeId: entityId, label: edge.label ?? '' }) === null) return
       current = edge.label ?? ''
       written = current
       operation = v => ({ type: 'setEdgeLabel', edgeId: entityId, label: v })
@@ -3183,6 +3254,7 @@ export class MermaidCanvasView {
     } else if (flowchart && entityId.startsWith('subgraph:')) {
       const sg = flowchart.subgraphs.find((s) => s.entityId === entityId)
       if (!sg) return
+      if (['swimlane', 'agentflow'].includes(this.editor.result.typeInfo?.id ?? '') && this.editor.preview({ type: 'renameSubgraph', id: sg.id, title: sg.title ?? sg.id }) === null) return
       const written = sg.titleSpan ? this.editor.code.slice(sg.titleSpan.start, sg.titleSpan.end) : ''
       current = isMarkdown(written) ? written : sg.title ?? sg.id
       anchor =
@@ -3254,14 +3326,46 @@ export class MermaidCanvasView {
       anchor = hint ?? this.entityElement(entityId)
       current = t.name
       operation = v => ({ type: 'gantt.setTaskName', taskId: entityId, name: v })
+    } else if (this.editor.result.railroad && entityId.startsWith('railroad:')) {
+      const item = this.editor.result.railroad.terminals.find(item => item.id === entityId)
+      if (!item) return
+      anchor = this.correlation?.nodes.get(entityId) ?? this.entityElement(entityId)
+      current = item.value
+      operation = value => ({ type: 'railroad.setTerminal', id: entityId, value })
+    } else if ((this.editor.result.json || this.editor.result.yaml) && entityId.startsWith('json:')) {
+      const yaml = this.editor.result.yaml
+      const yamlNode = yaml?.nodes.find(node => `json:${node.path}` === entityId)
+      const node = this.editor.result.json?.nodes.find(node => `json:${node.path}` === entityId) ?? yamlNode
+      if (!node || node.kind === 'object' || node.kind === 'array' || node.kind === 'null') return
+      if ('editable' in node && !node.editable) return
+      anchor = this.correlation?.nodes.get(entityId) ?? this.entityElement(entityId)
+      const raw = this.editor.code.slice(node.start, node.end)
+      current = yamlNode ? yamlNode.value ?? '' : node.kind === 'number' ? raw : String(JSON.parse(raw))
+      if (node.kind === 'string' && !current) return
+      if (node.kind === 'string' && /[\x00-\x1f\x7f]/.test(current)) current = JSON.stringify(current).slice(1, -1)
+      operation = value => yaml ? { type: 'yaml.setScalar', path: node.path, value } : { type: 'json.setScalar', path: node.path, value }
     } else if (this.editor.result.lineItems && entityId.startsWith('item:')) {
       const item = this.editor.result.lineItems.items.find((i) => i.entityId === entityId)
       if (!item) return
-      anchor = (item.label && this.sourceCaption(item.label)) || (hint ?? this.entityElement(entityId))
+      if (['ishikawa', 'venn', 'cynefin', 'eventmodeling', 'wardley'].includes(this.editor.result.lineItems.typeId)) {
+        const labels = new Set(this.editor.result.lineItems.items.map(row => row.label?.replace(/\s+/g, ' ').trim()))
+        const type = this.editor.result.lineItems.typeId
+        const base = type === 'eventmodeling' ? 'NewFrame' : type === 'wardley' ? 'NewComponent' : 'New cause'
+        let probe = base
+        for (let n = 2; labels.has(probe); n++) probe = `${base}${type === 'eventmodeling' || type === 'wardley' ? '' : ' '}${n}`
+        if (!this.editor.preview({ type: 'li.setLabel', itemId: entityId, label: probe })) return
+      }
+      anchor = this.editor.result.lineItems.typeId === 'c4beta'
+        ? (hint ?? this.entityElement(entityId))?.closest('g.c4-shape, g.c4-boundary')?.querySelector('.c4-name, .c4-boundary-label') ?? hint ?? this.entityElement(entityId)
+        : (item.label && this.sourceCaption(item.label)) || (hint ?? this.entityElement(entityId))
       const tag = /<\/?[a-z][^>]*>/i.exec(anchor?.textContent ?? '')?.[0]
       const form = item.label === null || !anchor || (tag && item.text.includes(tag)) ? 'other' : drawnForm(item.label, anchor)
-      line ||= form === 'other'
-      if (form === 'markdown') mode = 'markdown'
+      if (['usecase', 'c4beta', 'zenuml'].includes(this.editor.result.lineItems.typeId) && (line || form === 'other')) return
+      if (this.editor.result.lineItems.typeId === 'eventmodeling') mode = 'plain'
+      else {
+        line ||= form === 'other'
+        if (form === 'markdown') mode = 'markdown'
+      }
       current = line || item.label === null ? item.text : item.label
       operation = line ? text => ({ type: 'li.setLine', itemId: entityId, text })
         : label => ({ type: 'li.setLabel', itemId: entityId, label })
@@ -3837,8 +3941,8 @@ export class MermaidCanvasView {
         ? [...fresh.querySelectorAll(`[data-ast="${CSS.escape(identity)}"]`)].find(el => drawnParts(el).length) ?? null
         : null
       if (!owner) {
-        const correlation = correlateDiagram(fresh, parsed, this.renderer)
-        if (parsed.sequence) correlateEvents(fresh, parsed.sequence, this.renderer)
+        const correlation = correlateDiagram(fresh, parsed, this.renderer, this.activeDiagram)
+        if (parsed.sequence) correlateEvents(fresh, parsed.sequence, this.renderer, this.activeDiagram)
         owner = correlation?.edgeLabels.get(entityId) ?? correlation?.nodes.get(entityId) ??
           fresh.querySelector(`[data-mw-entity="${CSS.escape(entityId)}"]`)
       }
@@ -3853,11 +3957,13 @@ export class MermaidCanvasView {
 
   private async previewDiagram(code: string, canAdvance?: () => boolean) {
     const seq = this.liveLayoutSeq
+    const renderer = this.renderer
     try {
-      const [diagram, block] = await longestBlock(() => this.renderer.render(code))
+      const [diagram, block] = await longestBlock(() => renderer.render(code))
       this.previewCost = block
-      if (this.destroyed || (seq !== this.liveLayoutSeq && !canAdvance?.())) return null
-      return insertDiagram(document.createElement('div'), diagram, this.renderer)
+      if (this.destroyed || renderer !== this.renderer || (seq !== this.liveLayoutSeq && !canAdvance?.())) return null
+      const svg = insertDiagram(document.createElement('div'), diagram, renderer)
+      return svg && { svg, diagram }
     } catch {
       return null
     }
@@ -3870,11 +3976,11 @@ export class MermaidCanvasView {
     if (!label) return
     const draft = labelText(label)
     const revision = this.liveLayoutSeq
-    const fresh = await this.previewDiagram(code, () => {
+    const fresh = (await this.previewDiagram(code, () => {
       const held = session.pending?.held
       return !!held && this.inPlaceSession === session && labelText(label).startsWith(draft) &&
         draft.startsWith(labelText(held))
-    })
+    }))?.svg
     const svg = this.svg
     if (this.inPlaceSession !== session || this.destroyed) return
     if (!svg || !label?.isConnected || !svg.contains(label)) return
@@ -4078,9 +4184,11 @@ export class MermaidCanvasView {
   private openOverlayEditor(
     anchor: Element,
     current: string,
-    edit: { entityId?: string; operation: (value: string) => EditorOp; line?: boolean; mode?: LabelMode; row?: RowTarget } | ((value: string) => EditorOp[] | null),
+    edit: { entityId?: string; operation: (value: string) => EditorOp; line?: boolean; mode?: LabelMode; row?: RowTarget; structural?: boolean } | ((value: string) => EditorOp[] | null),
+    accessibleName = 'Edit label',
   ) {
     const { entityId, operation, line, row: follow = null } = typeof edit === 'function' ? { entityId: undefined, operation: undefined } : edit
+    const structural = typeof edit !== 'function' && !!edit.structural
     const mode = (typeof edit === 'function' ? undefined : edit.mode) ?? labelMode(entityId)
     const source = this.editor.code
     // A fresh edge whose label has never rendered comes in as its `<path>` —
@@ -4115,14 +4223,20 @@ export class MermaidCanvasView {
       hideTarget = anchor
     }
     const field = operation?.(current)
+    const yamlNode = field?.type === 'yaml.setScalar' ? this.editor.result.yaml?.nodes.find(node => node.path === field.path) : undefined
+    const jsonNode = field?.type === 'json.setScalar' ? this.editor.result.json?.nodes.find(node => node.path === field.path) : yamlNode
+    const literalString = jsonNode?.kind === 'string' || field?.type === 'railroad.setTerminal'
+    const literalOriginal = field?.type === 'railroad.setTerminal' ? current : jsonNode?.kind === 'string' ? yamlNode ? yamlNode.value ?? '' : JSON.parse(this.editor.code.slice(jsonNode.start, jsonNode.end)) as string : null
+    const literalEscaped = literalOriginal !== null && /[\x00-\x1f\x7f]/.test(literalOriginal)
     const cell = field?.type === 'er.setAttributeCell' ? field.cell : null
     const allowEmpty = line || cell === 'key' || cell === 'comment'
     const clearable = !!field && this.canClear(field)
     const live = !!operation && !sourceEditor && this.renderer.id === 'mermaid' && LIVE_OVERLAY_OPS.has(field?.type ?? '')
     let owned = source
     let liveTimer: ReturnType<typeof setTimeout> | null = null
-    let lastCommitted = current
-    let base = current
+    const initialValue = literalOriginal ?? current
+    let lastCommitted = initialValue
+    let base = initialValue
     const written = new Set([current])
     const messageId = hideTarget?.matches('text.messageText') && hideTarget.getAttribute('data-mw-entity')
     const textTargets = (el: Element | null) => {
@@ -4154,7 +4268,7 @@ export class MermaidCanvasView {
     div.classList.toggle('mw-source-caption', sourceEditor)
     div.contentEditable = 'true'
     div.setAttribute('role', 'textbox')
-    div.setAttribute('aria-label', 'Edit label')
+    div.setAttribute('aria-label', accessibleName)
     div.addEventListener('input', () => this.resetSubmission(div))
     div.spellcheck = false
     const drawn = drawnLabel(anchor)
@@ -4162,11 +4276,23 @@ export class MermaidCanvasView {
     const disagrees = paragraphs < 2 && markdownSource(mode, current) && !drawnMarkdownAgrees(current, drawn)
     if (disagrees) readsDrawnMarkdown(div)
     const flat = drawn instanceof HTMLElement && !drawn.querySelector('ul, ol, li, h1, h2, h3, h4, h5, h6, blockquote, pre')
-    if (disagrees && flat) populateFromDrawing(div, drawn)
+    if (literalString) {
+      for (const [index, part] of current.split('\n').entries()) {
+        if (index) div.append(document.createElement('br'))
+        div.append(part)
+      }
+      div.style.whiteSpace = 'pre-wrap'
+    } else if (disagrees && flat) populateFromDrawing(div, drawn)
     else populateLabel(div, current, mode, anchor)
-    const originalText = labelText(div)
+    const originalText = literalString ? literalLabelText(div) : labelText(div)
+    const readValue = () => {
+      if (!literalString) return readLabel(div, current, originalText, mode)
+      const text = literalLabelText(div)
+      if (!literalEscaped) return text
+      try { return JSON.parse('"' + text + '"') as string } catch { return null }
+    }
     this.overlayHost.appendChild(div)
-    if (!holdsWhole(div, current, mode)) {
+    if (literalString ? readValue() !== literalOriginal : !holdsWhole(div, current, mode)) {
       div.remove()
       this.announce(DRAWN_DIFFERENTLY)
       return
@@ -4264,6 +4390,7 @@ export class MermaidCanvasView {
       if (!advance && /\s$/.test(div.textContent) && !hasBreak) {
         div.style.whiteSpace = chart ? 'pre-wrap' : 'nowrap'
       }
+      if (literalString) div.style.whiteSpace = 'pre-wrap'
       if (anchor.localName === 'text' && box.height && !advance) div.style.lineHeight = `${box.height / scale}px`
       const card = anchor.closest('.pele-card')
       if (card) {
@@ -4384,10 +4511,10 @@ export class MermaidCanvasView {
     if (sourceEditor) {
       div.addEventListener('input', () => {
         position()
-        const value = readLabel(div, current, originalText, mode)
+        const value = readValue()
         if (!operation || !fitSource || value === null) return
         this.previewLabel(operation, value, async (code, parsed) => {
-          const fresh = await this.previewDiagram(code)
+          const fresh = (await this.previewDiagram(code))?.svg
           if (!fresh || !parsed || !entityId || this.inlineInput !== div) return
           const wrap = this.measureDrawnWrap(fresh, parsed, entityId, targets)
           if (wrap === undefined) return
@@ -4415,8 +4542,8 @@ export class MermaidCanvasView {
         this.boundInput(div, event)
       })
       div.addEventListener('input', event => {
-        if (!(event instanceof InputEvent && event.isComposing)) normalizeSpaces(div)
-        const value = readLabel(div, current, originalText, mode)
+        if (!literalString && !(event instanceof InputEvent && event.isComposing)) normalizeSpaces(div)
+        const value = readValue()
         if (value === null) return
         if (value && value === requested && field?.type === 'renameNode') {
           if (!div.style.opacity) position()
@@ -4431,11 +4558,12 @@ export class MermaidCanvasView {
         }
         if (!div.style.opacity) this.followWaiting(div, anchor, div.getBoundingClientRect())
         this.previewLabel(operation, value, async (code, parsed) => {
-          const fresh = await this.previewDiagram(code)
+          const preview = await this.previewDiagram(code)
+          const fresh = preview?.svg
           const svg = this.svg
           if (!svg || this.inlineInput !== div || this.editor.code !== owned) return
           if (!fresh) {
-            if (value === readLabel(div, current, originalText, mode)) showDraft()
+            if (value === readValue()) showDraft()
             return
           }
           this.takeBackPan()
@@ -4447,6 +4575,7 @@ export class MermaidCanvasView {
             svg.replaceWith(fresh)
             this.svg = fresh
             this.chartPreviewCode = code
+            this.chartWarnings = this.renderer.id === 'mermaid' ? warnings(code, preview.diagram) : []
             this.overlayPreview = true
             if (this.panZoomEnabled) this.prepareSvgForPanZoom()
             else fresh.style.maxWidth = '100%'
@@ -4492,7 +4621,7 @@ export class MermaidCanvasView {
     const intent = (value: string | null): CanvasEdit | null => {
       if (value === null || (!value && !allowEmpty && !clearable)) return null
       if (line && entityId && !value) return { ids: [entityId] }
-      if (operation) return { op: operation(value), label: { display: shown(), original: originalShown, markdown: markdownCheck(div, mode, current), neighbors } }
+      if (operation) return structural ? { op: operation(value) } : { op: operation(value), label: { display: shown(), original: originalShown, markdown: markdownCheck(div, mode, current), neighbors } }
       const batch = typeof edit === 'function' ? edit(value) : null
       return batch && { batch }
     }
@@ -4500,7 +4629,7 @@ export class MermaidCanvasView {
     const liveCommit = () => {
       liveTimer = null
       if (!liveState || !operation || this.inlineInput !== div || this.submission) return
-      const value = readLabel(div, current, originalText, mode)
+      const value = readValue()
       if (!value || value === lastCommitted || this.editor.code !== owned) return
       const op = operation(value)
       const display = shown()
@@ -4521,7 +4650,7 @@ export class MermaidCanvasView {
           return result
         },
         current: () => this.inlineInput === div && !this.submission &&
-          readLabel(div, current, originalText, mode) === value,
+          readValue() === value,
         refused: () => {},
         takingBack: () => {
           if (this.inlineInput !== div) return
@@ -4544,9 +4673,9 @@ export class MermaidCanvasView {
     const commit = (refocus = false) => {
       if (this.inlineInput !== div || (this.submission?.input === div && !this.submission.refused)) return
       liveState?.stop()
-      const value = readLabel(div, current, originalText, mode)
+      const value = readValue()
       const needsReveal = this.previewRunning || !this.overlayPreview
-      if (value === current && this.overlayPreview) restore()
+      if (value === initialValue && this.overlayPreview) restore()
       if (value === base && liveState?.history) {
         this.editor.isolateListeners(() => liveState.history?.abort())
         liveState.history = null
@@ -4610,7 +4739,7 @@ export class MermaidCanvasView {
     this.commitOverlay = commit
     this.overlayDraft = {
       original: originalText,
-      edit: () => intent(readLabel(div, current, originalText, mode)),
+      edit: () => intent(readValue()),
       row: !!cell || field?.type === 'cl.setMemberText' || field?.type === 'st.setDescriptionText',
       cancel: escape => {
         liveState?.stop()
@@ -4626,7 +4755,7 @@ export class MermaidCanvasView {
       line: !!line,
       follow,
       known: entityId || follow ? text => div.contains(document.activeElement) ? written.has(text) : text === lastCommitted : null,
-      written: () => !div.contains(document.activeElement) && readLabel(div, current, originalText, mode) === lastCommitted,
+      written: () => !div.contains(document.activeElement) && readValue() === lastCommitted,
       rebase: () => {
         const source = follow ? follow.read(this.editor.result, follow.line) ?? lastCommitted
           : entityId ? this.labelTarget(entityId, null, !!line)?.current ?? lastCommitted : lastCommitted
@@ -4656,7 +4785,7 @@ export class MermaidCanvasView {
       }
       if (e.key === 'Escape') {
         e.preventDefault()
-        const restore = base !== current && intent(current)
+        const restore = base !== initialValue && intent(initialValue)
         this.overlayDraft?.cancel(true)
         if (restore) this.writes.causing(this, () => applyEdit(this.editor, restore))
       }
@@ -4730,7 +4859,8 @@ export class MermaidCanvasView {
     const session = this.inPlaceSession
     const input = session?.label ?? this.inlineInput
     const original = session?.originalText ?? this.overlayDraft?.original
-    if (!input || original === undefined || labelText(input) === original) return null
+    const visible = input && (this.overlayEntity?.startsWith('json:') || this.overlayEntity?.startsWith('railroad:')) ? literalLabelText(input) : input && labelText(input)
+    if (!input || original === undefined || visible === original) return null
     const value = session ? readLabel(input, session.original, original, session.mode) : null
     if (session ? !input.contains(document.activeElement) && value === session.lastCommitted : this.overlayDraft?.written()) return null
     const entityId = session?.entityId ?? this.overlayEntity
@@ -4778,7 +4908,7 @@ export class MermaidCanvasView {
       clearTimeout(this.noticeTimer)
       this.noticeTimer = null
     }
-    this.actionStatus.textContent = message
+    this.actionStatus.textContent = message || (this.editingUnavailable && !this.readOnly ? EDITOR_UNAVAILABLE : '')
   }
 
   private announceQueuedDiscard(typed: string, reason = 'the diagram changed while it was waiting.') {
@@ -4894,15 +5024,16 @@ export class MermaidCanvasView {
   private gesture(action: (selection: readonly string[]) => void, target?: AnchorPick,
     ...request: [kind?: 'action' | 'toolbar' | 'camera' | 'history' | 'reopen'] | [kind: 'pick' | 'delete', fixed: PickedSelection]) {
     const [kind, fixed] = request
-    const acts = kind === 'delete' || kind === 'toolbar'
+    const acts = kind === 'delete' || kind === 'toolbar' || (kind === 'action' && this.editor.result.typeInfo?.id === 'wardley')
     let selection = this.editor.selection.filter(id => !acts || !this.guessedIds.has(id))
-    let valid = !acts || ![...fixed?.ids ?? [], ...target ? [target.entityId] : []].some(id => this.guessedIds.has(id))
+    let valid = !acts || ![...fixed?.ids ?? [], ...target ? [target.entityId, ...target.relatedId ? [target.relatedId] : []] : []].some(id => this.guessedIds.has(id))
     if (kind === 'pick' && fixed) this.writes.planPick(fixed)
     const offSelection = !fixed && this.editor.on('selectionChange', ({ entityIds, origin }) => {
       if (origin === 'canvas' || origin === 'history') selection = entityIds
     })
-    const offChange = this.editor.on('change', ({ idRemap, sourceReplaced }) => {
+    const offChange = this.editor.on('change', ({ idRemap, sourceReplaced, origin }) => {
       if (sourceReplaced) valid = false
+      if (origin === 'external' && kind === 'toolbar' && target?.entityId.startsWith('subgraph:') && ['swimlane', 'agentflow'].includes(this.editor.result.typeInfo?.id ?? '')) valid = false
       const ids = acts ? this.certainIds : idRemap
       if (fixed?.ids) fixed.ids = remapSelection(fixed.ids, ids)
       else if (!fixed) selection = selection.flatMap(id => ids.get(id) ?? [])
@@ -4910,6 +5041,11 @@ export class MermaidCanvasView {
         const id = remapSelection([target.entityId], ids)?.[0]
         if (id) target.entityId = id
         else valid = false
+        if (target.relatedId) {
+          const related = remapSelection([target.relatedId], ids)?.[0]
+          if (related) target.relatedId = related
+          else valid = false
+        }
       }
     })
     return this.writes.gesture(this.pendingDrawing, current => {
@@ -4933,14 +5069,15 @@ export class MermaidCanvasView {
     }, !!target || kind === 'history')
   }
 
-  private chooseAction(entityId: string, title: string, panel: string | null) {
-    const pick = { entityId, index: 0 }
+  private chooseAction(entityId: string, title: string, panel: string | null, targetId?: string) {
+    const pick: AnchorPick = { entityId, index: 0, relatedId: targetId }
     this.gesture(() => {
       if (this.readOnly || this.editor.selection.length !== 1 || this.editor.selection[0] !== pick.entityId) return
       const actions = this.actionsFor(pick.entityId)
       const group = panel ? actions.find(action => action.title === panel)?.panel : null
       const items = panel ? group?.items ?? group?.sections?.flatMap(section => section.items) : actions
       const item = items?.find(action => action.title === title)
+      if (targetId && item?.targetId !== pick.relatedId) return this.explainRefusal('connect to a replaced item')
       if (item && 'disabledReason' in item && item.disabledReason) return this.announce(item.disabledReason)
       if (!item?.onClick) return this.explainRefusal('apply this action')
       item.onClick()
@@ -4962,17 +5099,19 @@ export class MermaidCanvasView {
       lineItems?.items.find(item => item.entityId === id)?.label ?? ''
   }
 
-  private followQueuedEdits(ids: IdRemap, replaced: boolean, external: boolean, foreign: boolean) {
+  private followQueuedEdits(ids: IdRemap, replaced: boolean, external: boolean, foreign: boolean, previousType?: string) {
     for (const edit of this.queuedEdits) {
-      const outside = edit.added ? foreign : external
-      edit.id = replaced || !edit.id ? null : (edit.added ? this.certainIds : ids).get(edit.id) ?? null
-      const caption = edit.added ? this.sourceLabel(edit.id) : this.queuedCaption(edit.id, edit.line)
+      const precise = ['zenuml', 'eventmodeling'].includes(previousType ?? '') || ['zenuml', 'eventmodeling'].includes(this.resultSeen.lineItems?.typeId ?? '')
+      const outside = edit.added || precise ? foreign : external
+      const mapping = edit.added || (outside && precise) ? this.certainIds : ids
+      edit.id = replaced || !edit.id ? null : mapping.get(edit.id) ?? null
+      const caption = edit.added || precise ? this.sourceLabel(edit.id) : this.queuedCaption(edit.id, edit.line)
       const { typed } = edit.input
-      if (outside && typed && (!edit.id || caption !== edit.caption)) {
+      if (outside && (typed || precise) && (!edit.id || caption !== edit.caption)) {
         edit.input.discard()
         this.queuedEdits.delete(edit)
         this.deselect()
-        this.announceQueuedDiscard(typed)
+        if (typed) this.announceQueuedDiscard(typed)
       }
       edit.caption = caption
     }
@@ -4980,9 +5119,10 @@ export class MermaidCanvasView {
 
   private queuedCaption(id: string | null, line: boolean) {
     if (!id) return ''
-    if (this.submission && id === (this.inPlaceSession?.entityId ?? this.overlayEntity)) return labelText(this.submission.input)
+    if (this.submission && id === (this.inPlaceSession?.entityId ?? this.overlayEntity)) return id.startsWith('json:') || id.startsWith('railroad:') ? literalLabelText(this.submission.input) : labelText(this.submission.input)
     const target = this.labelTarget(id, null, line)
     if (!target) return ''
+    if (id.startsWith('json:') || id.startsWith('railroad:')) return target.current
     const label = document.createElement('div')
     populateLabel(label, target.current, target.mode ?? labelMode(id))
     return labelText(label)
@@ -5009,7 +5149,8 @@ export class MermaidCanvasView {
         if (typed) this.announceQueuedDiscard(typed, 'another label is still open.')
         return
       }
-      const id = adding ? queuedEdit?.id : target?.entityId ?? selection[0]
+      const preciseQueued = queuedEdit && ['cynefin', 'wardley'].includes(this.editor.result.typeInfo?.id ?? '')
+      const id = adding || preciseQueued ? queuedEdit?.id : target?.entityId ?? selection[0]
       if (adding && !id) {
         const typed = queued?.typed
         queued?.release()
@@ -5031,7 +5172,7 @@ export class MermaidCanvasView {
       this.queuedEdits.delete(queuedEdit)
       const label = this.inlineInput ?? this.inPlaceSession?.label
       if (!label) return adding && queued.typed ? this.announceQueuedDiscard(queued.typed, 'this item cannot be drawn. Edit the diagram source instead.') : this.explainRefusal('edit this selection')
-      const edit = queued.resolve(labelText(label))
+      const edit = queued.resolve(id.startsWith('json:') || id.startsWith('railroad:') ? literalLabelText(label) : labelText(label))
       if (!edit) return
       if (edit.changed) {
         label.dispatchEvent(new InputEvent('beforeinput'))
@@ -5101,6 +5242,16 @@ export class MermaidCanvasView {
       return
     }
     if (this.readOnly) return
+    if ((e.key === ' ' || e.key === 'Enter') && e.target instanceof Element && e.target.matches('g.wardley-node[data-mw-entity]')) {
+      const id = e.target.getAttribute('data-mw-entity')
+      if (!id || this.guessedIds.has(id) || !this.drawsSource()) {
+        e.preventDefault()
+        return this.explainRefusal('edit a replaced selection')
+      }
+      e.preventDefault()
+      this.editor.isolateListeners(() => this.editor.setSelection([id], 'canvas'))
+      return this.startEdit(target => this.editEntityLabel(target), { entityId: id, index: 0 })
+    }
     if (e.key === 'Escape') {
       if (this.press) this.cancelPress()
       this.plusDragCleanup?.()
@@ -5123,8 +5274,12 @@ export class MermaidCanvasView {
       return
     }
     const grows = e.key === 'Tab' && !e.shiftKey ? 'childOf' : e.key === 'Enter' && e.shiftKey ? 'after' : null
-    if (grows && !mod && !e.altKey && e.target === this.viewport && this.editor.result.typeInfo?.id === 'mindmap' &&
+    if (grows && !mod && !e.altKey && e.target === this.viewport && ['mindmap', 'treeview', 'ishikawa'].includes(this.editor.result.typeInfo?.id ?? '') &&
       this.writes.selected?.length === 1 && !(e.key === 'Tab' && this.tabbedIn)) {
+      if (['treeview', 'ishikawa'].includes(this.editor.result.typeInfo?.id ?? '')) {
+        const id = this.writes.selected[0]
+        if (!this.editor.preview(grows === 'childOf' ? { type: 'li.addItem', childOf: id } : { type: 'li.addItem', after: id })) return
+      }
       e.preventDefault()
       return e.repeat ? undefined : this.addItem(grows)
     }
@@ -5338,10 +5493,14 @@ export class MermaidCanvasView {
     // several elements can belong to one entity (e.g. participant top+bottom
     // boxes) — anchor at the element the user actually clicked when we know
     // it, falling back to the topmost twin (code-pane selection sync, resumes
-    // after re-renders that changed the element count)
+    // after re-renders that changed the element count); swimlanes prefer their heading.
     const label = this.correlation?.edgeLabels.get(id)
     const band = svg.querySelector<SVGPathElement>(`path[data-mw-hit-overlay="${CSS.escape(id)}"]`)
-    const anchor = this.selectionAnchor(id) ?? (label?.textContent?.trim() ? label : band ?? this.topmostEntityElement(id))
+    const selected = this.selectionAnchor(id) ?? (label?.textContent?.trim() ? label : band ?? this.topmostEntityElement(id))
+    const heading = this.editor.result.typeInfo?.id === 'swimlane' && id.startsWith('subgraph:')
+      ? selected?.querySelector(':scope > .cluster-label') : null
+    const headingBox = heading?.getBoundingClientRect()
+    const anchor = headingBox?.width && headingBox.height ? heading : selected
     if (!anchor) return this.popover.hide()
     const actions = this.actionsFor(id)
     if (!actions.length) return this.popover.hide()
@@ -5383,23 +5542,25 @@ export class MermaidCanvasView {
     }
     const obstacles = [...svg.querySelectorAll('[data-mw-entity]')].flatMap(el =>
       areas(el).map(area => ({ ...area, selected: el.getAttribute('data-mw-entity') === id })))
+    if (this.editor.result.typeInfo?.id === 'eventmodeling') {
+      for (const edge of svg.querySelectorAll('path.em-relation')) obstacles.push(...areas(edge).map(area => ({ ...area, selected: false })))
+    }
+    if (this.editor.result.lineItems?.typeId === 'zenuml') {
+      const selected = anchor.closest('g.zenuml-message, g.message')
+      for (const part of svg.querySelectorAll('.zenuml-seq-num, .seq-number, .zenuml-message-line, .message-line, .zenuml-arrowhead, .arrow-head')) {
+        obstacles.push(...areas(part).map(area => ({ ...area, selected: !!selected?.contains(part) })))
+      }
+    }
+    if (this.editor.result.lineItems?.typeId === 'venn') {
+      for (const title of svg.querySelectorAll('.venn-title')) {
+        obstacles.push(...areas(title).map(area => ({ ...area, selected: false })))
+      }
+    }
     if (this.plusMenu) this.clearLifelineUi()
     this.popover.show(target, actions, id, obstacles)
   }
 
-  private colorSection(title: string, onPick: (value: string | null) => void): PopoverPanelSection {
-    return {
-      title,
-      columns: 5,
-      items: [
-        ...COLOR_PALETTE.map((c) => ({ swatch: c, title: `${title}: ${c}`, onClick: () => onPick(c) })),
-        { swatch: 'none', title: `${title}: default`, onClick: () => onPick(null) },
-      ],
-    }
-  }
-
   private actionsFor(id: string): PopoverAction[] {
-    const { flowchart, sequence } = this.editor.result
     const del: PopoverAction = {
       icon: ICONS.trash,
       title: 'Delete',
@@ -5409,553 +5570,33 @@ export class MermaidCanvasView {
     }
     const rename: PopoverAction = { icon: ICONS.pencil, title: 'Edit text', onClick: () => this.editEntityLabel(id) }
 
-    if (flowchart && id.startsWith('node:')) {
-      const node = flowchart.nodeById.get(id.slice(5))
-      if (!node) return []
-      const shapes: Array<{ s: ShapeId; g: string; t: string }> = [
-        { s: 'rect', g: '▭', t: 'Rectangle' },
-        { s: 'round', g: '▢', t: 'Rounded' },
-        { s: 'stadium', g: '⬭', t: 'Stadium' },
-        { s: 'diamond', g: '◇', t: 'Diamond' },
-        { s: 'hexagon', g: '⬡', t: 'Hexagon' },
-        { s: 'circle', g: '◯', t: 'Circle' },
-        { s: 'cylinder', g: '⛁', t: 'Cylinder' },
-        { s: 'subroutine', g: '⧉', t: 'Subroutine' },
-      ]
-      return [
-        {
-          icon: ICONS.shapes,
-          title: 'Node shape',
-          panel: {
-            title: 'Node shape',
-            items: shapes.map((sh) => ({
-              glyph: sh.g,
-              title: sh.t,
-              selected: node.shape === sh.s,
-              onClick: () => this.dispatch({ type: 'setNodeShape', id: node.id, shape: sh.s }),
-            })),
-          },
-        },
-        {
-          icon: ICONS.palette,
-          title: 'Colors',
-          panel: {
-            title: 'Colors',
-            sections: (['fill', 'stroke', 'color'] as const).map((prop) =>
-              this.colorSection(prop === 'fill' ? 'Fill' : prop === 'stroke' ? 'Border' : 'Text', (value) =>
-                this.dispatch({ type: 'setNodeColor', id: node.id, prop, value }),
-              ),
-            ),
-          },
-        },
-        ...this.editor.preview({ type: 'addNode', from: node.id }) ? [{
-          icon: ICONS.branchPlus,
-          title: 'Add connected shape',
-          onClick: () => this.addAndType(from => ({ type: 'addNode', from: from.slice('node:'.length), label: 'New node', ...this.defaultEdge })),
-        }] : [],
-        {
-          icon: ICONS.copy,
-          title: 'Duplicate',
-          onClick: () => this.dispatch({ type: 'duplicateNode', id: node.id }),
-        },
-        ...(this.labelTarget(id) ? [rename] : []),
-        del,
-      ]
-    }
-
-    if (flowchart && id.startsWith('subgraph:')) {
-      return [{ icon: ICONS.pencil, title: 'Rename subgraph', onClick: () => this.editEntityLabel(id) }]
-    }
-
-    if (flowchart && id.startsWith('edge:')) {
-      const edge = flowchart.edges.find((e) => e.entityId === id)
-      if (!edge) return []
-      // Mermaid can't render single-headed reverse arrows — its edge parser
-      // requires a `>`/`x`/`o` on the end side whenever the start carries a
-      // head, so `<--` silently becomes `<-->`. Only offer combos mermaid
-      // renders faithfully; `reverseEdge` is the way to flip direction.
-      const arrows: Array<{ start: EdgeArrow; end: EdgeArrow; t: string }> = [
-        { start: 'open', end: 'open', t: 'No arrow' },
-        { start: 'open', end: 'arrow', t: 'Arrow' },
-        { start: 'arrow', end: 'arrow', t: 'Double point' },
-        { start: 'open', end: 'cross', t: 'Cross' },
-        { start: 'cross', end: 'cross', t: 'Double cross' },
-        { start: 'open', end: 'circle', t: 'Dot' },
-        { start: 'circle', end: 'circle', t: 'Double dot' },
-      ]
-      const strokes: Array<{ line: EdgeLine; t: string }> = [
-        { line: 'solid', t: 'Solid' },
-        { line: 'dotted', t: 'Dotted' },
-        { line: 'thick', t: 'Thick' },
-        { line: 'invisible', t: 'Invisible' },
-      ]
-      const modern = this.svg !== null && (renderedMermaidMajor(this.svg) ?? 0) >= 13
-      const pele = this.renderer.id === 'pele'
-      const curves: Array<{ v: FlowCurve; label: string }> = pele
-        ? [{ v: 'basis', label: 'S-curve' }, { v: 'linear', label: 'Linear' }, { v: 'step', label: 'Step' }]
-        : modern
-        ? [{ v: 'rounded', label: 'Rounded' }, { v: 'basis', label: 'S-curve' }, { v: 'linear', label: 'Linear' }, { v: 'step', label: 'Step' }]
-        : [{ v: 'basis', label: 'Basis' }, { v: 'natural', label: 'Natural' }, { v: 'linear', label: 'Linear' }, { v: 'step', label: 'Step' }]
-      const host = this.mermaidConfig.flowchart
-      const hostCurve = host && typeof host === 'object' && 'curve' in host ? host.curve : undefined
-      const configuredCurve = flowchart.curve?.value ?? hostCurve ?? (modern ? this.mermaidConfig.curve : undefined)
-      const currentCurve = pele && configuredCurve === 'natural' ? 'basis' : readFlowCurve(configuredCurve, modern)
-      const curveAction: PopoverAction = {
-        icon: ICONS.spline,
-        title: 'Edge curve (diagram-wide)',
-        panel: {
-          title: 'Edge curve',
-          sections: [{
-            columns: curves.length,
-            items: curves.map(({ v, label }) => ({
-              svg: curveSvg(v),
-              title: label,
-              label,
-              selected: currentCurve === v,
-              onClick: () => this.dispatch({ type: 'setFlowCurve', value: v }),
-            })),
-          }],
-        },
-      }
-      const anims: Array<{ v: EdgeAnimation; t: string; label: string; svg: string }> = [
-        { v: 'none', t: 'No animation', label: 'None', svg: animSvg('none') },
-        { v: 'slow', t: 'Slow flow', label: 'Slow', svg: animSvg('slow') },
-        { v: 'fast', t: 'Fast flow', label: 'Fast', svg: animSvg('fast') },
-      ]
-      const currentAnim = edgeAnimationFor(edge, modern ? 13 : 12)
-      return [
-        {
-          icon: ICONS.arrowRight,
-          title: 'Arrow',
-          panel: {
-            title: 'Arrow',
-            sections: [
-              {
-                columns: 4,
-                items: arrows.map((a) => ({
-                  svg: arrowHeadSvg(edge.seg.line, a.start, a.end),
-                  title: a.t,
-                  selected: edge.seg.arrowStart === a.start && edge.seg.arrowEnd === a.end,
-                  onClick: () =>
-                    this.dispatch({
-                      type: 'setEdgeStyle',
-                      edgeId: id,
-                      arrowStart: a.start,
-                      arrowEnd: a.end,
-                    }),
-                })),
-              },
-            ],
-          },
-        },
-        {
-          icon: ICONS.equal,
-          title: 'Stroke',
-          panel: {
-            title: 'Stroke',
-            sections: [
-              {
-                columns: 4,
-                items: strokes.map((s) => ({
-                  svg: strokeSvg(s.line),
-                  title: s.t,
-                  label: s.t,
-                  selected: edge.seg.line === s.line,
-                  onClick: () => this.dispatch({ type: 'setEdgeStyle', edgeId: id, line: s.line }),
-                })),
-              },
-            ],
-          },
-        },
-        {
-          icon: ICONS.palette,
-          title: 'Edge color',
-          panel: {
-            title: 'Edge color',
-            sections: [this.colorSection('Stroke', (value) => this.dispatch({ type: 'setEdgeColor', edgeId: id, value }))],
-          },
-        },
-        ...(pele ? [] : [{
-          icon: ICONS.circlePlay,
-          title: 'Animate edge',
-          panel: {
-            title: 'Animate edge',
-            sections: [
-              {
-                columns: 3,
-                items: anims.map((a) => ({
-                  svg: a.svg,
-                  title: a.t,
-                  label: a.label,
-                  selected: currentAnim === a.v,
-                  onClick: () => this.dispatch({ type: 'setEdgeAnimation', edgeId: id, value: a.v }),
-                })),
-              },
-            ],
-          },
-        }]),
-        ...(modern || !this.svg?.querySelector('g.edges.edgePaths') ? [curveAction] : []),
-        {
-          icon: ICONS.arrowLeftRight,
-          title: 'Reverse direction',
-          onClick: () => this.dispatch({ type: 'reverseEdge', edgeId: id }),
-        },
-        rename,
-        del,
-      ]
-    }
-
-    if (this.editor.result.state && id.startsWith('note:')) return [rename, del]
-    if (this.editor.result.state && id.startsWith('state:')) {
-      const s = this.editor.result.state.stateById.get(id.slice(6))
-      if (!s) return []
-      if (s.isComposite) return [rename]
-      const types = [
-        { t: 'state', g: '▢' },
-        { t: 'choice', g: '◇' },
-        { t: 'fork', g: '⑃' },
-        { t: 'join', g: '⑂' },
-      ] as const
-      return [
-        {
-          icon: ICONS.square,
-          title: 'State type',
-          panel: {
-            title: 'State type',
-            items: types.map((k) => ({
-              glyph: k.g,
-              title: k.t,
-              selected: (s.stereotype ?? 'state') === k.t,
-              onClick: () => this.dispatch({ type: 'st.setStateType', id: s.id, stype: k.t }),
-            })),
-          },
-        },
-        {
-          icon: ICONS.stickyNote,
-          title: 'Add note',
-          panel: {
-            title: 'Note',
-            items: (['left', 'right'] as const).map((side) => ({
-              glyph: side === 'left' ? '◧' : '◨',
-              title: `Note ${side}`,
-              onClick: () => this.dispatch({ type: 'st.addStateNote', id: s.id, side }),
-            })),
-          },
-        },
-        {
-          icon: ICONS.frame,
-          title: 'Move to composite',
-          onClick: () => this.dispatch({ type: 'st.moveToComposite', id: s.id }),
-        },
-        rename,
-        del,
-      ]
-    }
-    if (this.editor.result.state && id.startsWith('trans:')) {
-      return [
-        {
-          icon: ICONS.arrowLeftRight,
-          title: 'Reverse direction',
-          onClick: () => this.dispatch({ type: 'st.reverseTransition', transId: id }),
-        },
-        rename,
-        del,
-      ]
-    }
-
-    if (this.editor.result.classGraph && id.startsWith('class:')) {
-      const c = this.editor.result.classGraph.classById.get(id.slice(6))
-      if (!c) return []
-      const annotations = ['interface', 'abstract', 'service', 'enumeration'] as const
-      return [
-        {
-          icon: ICONS.listPlus,
-          title: 'Add member',
-          onClick: () => {
-            this.dispatch({ type: 'cl.addMember', id: c.id, text: '+attribute' })
-          },
-        },
-        {
-          icon: ICONS.braces,
-          title: 'Annotation',
-          panel: {
-            title: 'Annotation',
-            items: [
-              ...annotations.map((a) => ({
-                glyph: a,
-                title: `<<${a}>>`,
-                onClick: () => this.dispatch({ type: 'cl.setAnnotation', id: c.id, annotation: a }),
-              })),
-              {
-                glyph: 'none',
-                title: 'Remove annotation',
-                onClick: () => this.dispatch({ type: 'cl.setAnnotation', id: c.id, annotation: null }),
-              },
-            ],
-          },
-        },
-        {
-          icon: ICONS.stickyNote,
-          title: 'Add note',
-          onClick: () => this.dispatch({ type: 'cl.addNoteFor', id: c.id }),
-        },
-        { icon: ICONS.pencil, title: 'Rename class', onClick: () => this.editEntityLabel(id) },
-        del,
-      ]
-    }
-    if (this.editor.result.classGraph && id.startsWith('rel:')) {
-      const r = this.editor.result.classGraph.relations.find((rr) => rr.entityId === id)
-      if (!r) return []
-      const kinds: Array<{ op: string; g: string; t: string }> = [
-        { op: '<|--', g: '◁—', t: 'inheritance' },
-        { op: '*--', g: '◆—', t: 'composition' },
-        { op: 'o--', g: '◇—', t: 'aggregation' },
-        { op: '-->', g: '—▶', t: 'association' },
-        { op: '--', g: '——', t: 'link (solid)' },
-        { op: '..>', g: '⋯▶', t: 'dependency' },
-        { op: '..|>', g: '⋯▷', t: 'realization' },
-        { op: '..', g: '⋯⋯', t: 'link (dashed)' },
-      ]
-      return [
-        {
-          icon: ICONS.arrowRight,
-          title: 'Relation type',
-          panel: {
-            title: 'Relation type',
-            items: kinds.map((k) => ({
-              glyph: k.g,
-              title: k.t,
-              selected: r.stmt.op === k.op,
-              onClick: () =>
-                this.dispatch({ type: 'cl.setRelationType', relId: id, op: k.op as never }),
-            })),
-          },
-        },
-        {
-          icon: ICONS.arrowLeftRight,
-          title: 'Reverse direction',
-          onClick: () => this.dispatch({ type: 'cl.reverseRelation', relId: id }),
-        },
-        {
-          glyph: '1:1',
-          title: 'Cardinality (e.g. 1, 0..1, 1..*, *)',
-          onClick: () => {
-            const anchor = this.entityElement(id)
-            if (!anchor) return
-            this.popover.hide()
-            const current = `${r.stmt.sourceCard ?? ''}:${r.stmt.targetCard ?? ''}`
-            this.openOverlayEditor(anchor, current, (v) => {
-              const [src = '', tgt = '', extra] = v.split(':')
-              if (extra !== undefined) return null
-              return [
-                { type: 'cl.setCardinality', relId: id, side: 'source', value: src.trim() || null },
-                { type: 'cl.setCardinality', relId: id, side: 'target', value: tgt.trim() || null },
-              ]
-            })
-          },
-        },
-        rename,
-        del,
-      ]
-    }
-
-    if (this.editor.result.er && id.startsWith('entity:')) {
-      const e = this.editor.result.er.entityById.get(id.slice(7))
-      if (!e) return []
-      return [
-        {
-          icon: ICONS.listPlus,
-          title: 'Add attribute',
-          onClick: () => this.dispatch({ type: 'er.addAttribute', id: e.id }),
-        },
-        { icon: ICONS.pencil, title: 'Rename entity', onClick: () => this.editEntityLabel(id) },
-        del,
-      ]
-    }
-    if (this.editor.result.er && id.startsWith('erel:')) {
-      const r = this.editor.result.er.relations.find((rr) => rr.entityId === id)
-      if (!r) return []
-      const cards = [
-        { c: 'zero-or-one', g: '0..1' },
-        { c: 'exactly-one', g: '1' },
-        { c: 'zero-or-more', g: '0..*' },
-        { c: 'one-or-more', g: '1..*' },
-      ] as const
-      const endTitle = (side: 'left' | 'right') => side === 'left' ? 'Source cardinality' : 'Target cardinality'
-      const cardPanel = (side: 'left' | 'right'): PopoverAction => ({
-        icon: side === 'left' ? ICONS.arrowLeftToLine : ICONS.arrowRightToLine,
-        title: endTitle(side),
-        panel: {
-          title: r.source === r.target
-            ? endTitle(side)
-            : `${side === 'left' ? r.source : r.target} cardinality`,
-          items: cards.map((k) => ({
-            glyph: k.g,
-            title: k.c,
-            onClick: () => this.dispatch({ type: 'er.setCardinality', relId: id, side, card: k.c }),
-          })),
-        },
-      })
-      return [
-        cardPanel('left'),
-        cardPanel('right'),
-        {
-          icon: r.stmt.line === '--' ? ICONS.minus : ICONS.ellipsis,
-          title: r.stmt.line === '--' ? 'Make non-identifying (dashed)' : 'Make identifying (solid)',
-          onClick: () => this.dispatch({ type: 'er.setIdentifying', relId: id, identifying: r.stmt.line !== '--' }),
-        },
-        rename,
-        del,
-      ]
-    }
-
-    if (this.editor.result.pie && id.startsWith('slice:')) {
-      const s = this.editor.result.pie.slices.find((sl) => sl.entityId === id)
-      if (!s) return []
-      return [
-        { icon: ICONS.hash, title: 'Edit value', onClick: () => this.editEntityLabel(id) },
-        {
-          icon: ICONS.pencil,
-          title: 'Edit label',
-          onClick: () => {
-            const anchor = this.pieLabel(id) ?? this.entityElement(id)
-            if (anchor) {
-              this.popover.hide()
-              const operation = (label: string): EditorOp => ({ type: 'pie.setLabel', sliceId: id, label })
-              this.openOverlayEditor(anchor, s.label, { entityId: id, operation })
-            }
-          },
-        },
-        del,
-      ]
-    }
-
-    if (this.editor.result.gantt && id.startsWith('task:')) {
-      const t = this.editor.result.gantt.tasks.find((tk) => tk.entityId === id)
-      if (!t) return []
-      return [
-        { icon: ICONS.pencil, title: 'Rename task', onClick: () => this.editEntityLabel(id) },
-        ...this.editor.preview({ type: 'gantt.addTask', after: id })
-          ? [{ icon: ICONS.listPlus, title: 'Add task below', onClick: () => this.addAndType(after => ({ type: 'gantt.addTask', after })) }] : [],
-        {
-          icon: ICONS.calendar,
-          title: 'Edit schedule (id, start, duration)',
-          onClick: () => {
-            const anchor = this.entityElement(id)
-            if (anchor) {
-              this.popover.hide()
-              this.openOverlayEditor(anchor, t.meta, (v) =>
-                [{ type: 'gantt.setTaskMeta', taskId: id, meta: v }],
-              )
-            }
-          },
-        },
-        del,
-      ]
-    }
-
-    if (this.editor.result.lineItems && id.startsWith('item:')) {
-      const item = this.editor.result.lineItems.items.find(item => item.entityId === id)
-      if (!item) return [del]
-      const editLine: PopoverAction = { icon: ICONS.code, title: 'Edit line', onClick: () => this.editEntity(id, null, true) }
-      const titles = ADD_TITLES[this.editor.result.lineItems.typeId]
-      const adds: PopoverAction[] = []
-      if (titles?.childOf && this.editor.preview({ type: 'li.addItem', childOf: id })) {
-        adds.push({ icon: ICONS.branchPlus, title: titles.childOf, onClick: () => this.addItem('childOf') })
-      }
-      if (titles?.after && this.editor.preview({ type: 'li.addItem', after: id })) {
-        adds.push({ icon: ICONS.listPlus, title: titles.after, onClick: () => this.addItem('after') })
-      }
-      return [...item.label === null ? [] : [rename], ...adds, editLine, del]
-    }
-
-    if (sequence && id.startsWith('participant:')) {
-      const p = sequence.participantById.get(id.slice(12))
-      if (!p) return []
-      const glyphs: Record<ParticipantType, string> = {
-        participant: '▭',
-        actor: '웃',
-        boundary: '⊢○',
-        control: '◉',
-        entity: '◯',
-        database: '⛁',
-        collections: '⧉',
-        queue: '▤',
-      }
-      return [
-        {
-          icon: ICONS.user,
-          title: 'Participant type',
-          panel: {
-            title: 'Participant type',
-            items: PARTICIPANT_TYPES.map((pt): PopoverPanelItem => ({
-              glyph: glyphs[pt],
-              title: pt,
-              selected: p.ptype === pt,
-              onClick: () => this.dispatch({ type: 'seq.setParticipantType', id: p.id, ptype: pt }),
-            })),
-          },
-        },
-        { icon: ICONS.pencil, title: 'Rename', onClick: () => this.editEntityLabel(id) },
-        del,
-      ]
-    }
-
-    if (sequence && id.startsWith('event:')) {
-      const ev = sequence.events.find((e) => e.entityId === id)
-      if (!ev) return []
-      if (ev.kind === 'message') {
-        const glyphs: Record<MessageOp, string> = {
-          '->': '——',
-          '->>': '—▶',
-          '-->': '⋯⋯',
-          '-->>': '⋯▶',
-          '-x': '—✕',
-          '--x': '⋯✕',
-          '-)': '—⟩',
-          '--)': '⋯⟩',
-        }
-        return [
-          {
-            icon: ICONS.arrowRight,
-            title: 'Message type',
-            panel: {
-              title: 'Message type',
-              items: MESSAGE_OPS.map((m): PopoverPanelItem => ({
-                glyph: glyphs[m.op],
-                title: m.label,
-                selected: ev.stmt.op === m.op,
-                onClick: () => this.dispatch({ type: 'seq.setMessageOp', eventId: id, op: m.op }),
-              })),
-            },
-          },
-          {
-            icon: ICONS.arrowLeftRight,
-            title: 'Reverse direction',
-            onClick: () => {
-              this.dispatch({ type: 'seq.reverseMessage', eventId: id }, 'reverse this activation message')
-            },
-          },
-          {
-            icon: ICONS.group,
-            title: 'Wrap in fragment',
-            panel: {
-              title: 'Fragment',
-              items: (['loop', 'alt', 'opt', 'par', 'critical', 'break', 'rect'] as const).map((kind) => ({
-                glyph: kind,
-                title: `Wrap in ${kind}`,
-                onClick: () => this.dispatch({ type: 'seq.wrapInFragment', eventId: id, kind }),
-              })),
-            },
-          },
-          rename,
-          del,
-        ]
-      }
-      return [rename, del]
-    }
-
-    return []
+    return this.activeDiagram?.actions({
+      editor: this.editor,
+      defaultEdge: this.defaultEdge,
+      svg: this.svg,
+      renderer: this.renderer,
+      mermaidConfig: this.mermaidConfig,
+      dispatch: (op, reason) => this.dispatch(op, reason),
+      addAndEdit: op => this.addAndEdit(op),
+      isReadOnly: () => this.readOnly,
+      isChanging: entityId => this.changingIds.has(entityId) || this.guessedIds.has(entityId),
+      openPrompt: open => {
+        this.closeJsonPrompt?.()
+        this.popover.hide()
+        this.closeJsonPrompt = open(this.container, () => { this.closeJsonPrompt = undefined })
+      },
+      addAndType: make => this.addAndType(make),
+      addItem: place => this.addItem(place),
+      canRename: () => !!this.labelTarget(id),
+      editLabel: () => this.editEntityLabel(id),
+      editLine: () => this.editEntity(id, null, true),
+      editValue: (current, edit, accessibleName) => {
+        const anchor = (id.startsWith('slice:') ? this.pieLabel(id) : null) ?? this.entityElement(id)
+        if (!anchor) return
+        this.popover.hide()
+        this.openOverlayEditor(anchor, current, edit, accessibleName)
+      },
+    }, id, rename, del) ?? []
   }
 
   // ----- sequence message drag-reorder -----
@@ -6271,20 +5912,30 @@ export class MermaidCanvasView {
   }
 
   async validate(): Promise<boolean> {
-    const error = await this.renderer.validate?.(this.editor.code)
-    if (!error) return true
-    this.editor.isolateListeners(() => this.editor.setDiagnostics([{ message: error.message, span: null, severity: 'error', source: this.renderer.id }]))
-    return false
+    const renderer = this.renderer
+    if (!renderer.validate) return true
+    const seq = ++this.validationSeq
+    const code = this.editor.code
+    const diagnostics = await validateSource(renderer, code)
+    const valid = !diagnostics.some(d => d.severity === 'error')
+    if (!this.destroyed && seq === this.validationSeq) {
+      const rendered = this.lastError?.code === code ? this.lastError.diagnostics
+        : this.drawn?.code === code ? this.drawn.warnings : []
+      publishDiagnostics(this.editor, this.published, valid ? withWarnings(rendered, diagnostics) : diagnostics)
+    }
+    return valid
   }
 
   destroy() {
     if (this.destroyed || this.tearingDown) return
+    this.closeJsonPrompt?.()
     this.tearingDown = true
     try {
       this.flushEdits('destroy')
     } finally {
       this.inPlaceSession?.finish?.('stop')
       this.destroyed = true
+      this.invalidateDiagnostics()
       this.pressHistory.reset()
       if (this.noticeTimer) clearTimeout(this.noticeTimer)
       this.cancelPress()

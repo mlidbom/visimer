@@ -9,7 +9,7 @@ test exercises the seam.
 
 | Seam | What crosses it | Substrate | Grade |
 |---|---|---|---|
-| Core engine (parse → ops → minimal edits → history) | Public contract of `@visimer/core`; every op for all 22 editable diagram types | `packages/core/test/*.test.ts` run the real engine on real Mermaid source and assert emitted code, round-trips, and undo | A |
+| Core engine (parse → ops → minimal edits → history) | Public contract of `@visimer/core`; diagram editing operations | `packages/core/test/*.test.ts` run the real engine on real Mermaid source and assert emitted code, round-trips, and undo | A |
 | `bindTextPane` editor contract | The adapter contract any code editor integration implements | `packages/core/test/textpane.test.ts` drives the binding through an in-memory pane that implements exactly the shipped adapter interface: both sync directions, caret selection, reveal, drift resync, dispose | B |
 | CodeMirror binding | `@visimer/codemirror` against a real CodeMirror 6 `EditorView` | `packages/codemirror/test/binding.test.ts` (jsdom): engine ops → view, view edits → engine, decorations in the DOM, caret → entity selection, engine-authoritative undo, teardown | A |
 | Monaco binding | `@visimer/monaco` against the structural editor interface it binds | `packages/monaco/test/binding.test.ts`: fake implementing exactly the bound surface (both sync directions, decorations, caret reasons, undo keys, dispose), plus a compile-time conformance check that real `monaco-editor` types satisfy the interface | B |
@@ -18,11 +18,28 @@ test exercises the seam.
 | SVG correlation (dom package ↔ Mermaid's rendered DOM) | Mermaid's SVG structure can shift between releases | [Chromium smoke tests](tests/browser/smoke.spec.ts) render the 23 diagram types with real Mermaid and count distinct tagged engine entities. On Mermaid 13 the suite also checks exposed SVG identities against the sample. | A for these samples |
 | Canvas interaction layer | `@visimer/dom` gestures compiled to engine ops | Playwright clicks labels and edge lines, edits class/ER rows and a date-reordered Gantt task, changes a participant type while preserving its visible alias, and drags connections. Each edit must match the complete source from a fresh editor given the intended op and render successfully. | A for these gestures |
 | React bindings | `@visimer/react` component over core events | `packages/react/test/react.test.ts` (jsdom, fake mermaid, controlled clock) and browser smoke tests through `apps/playground/test/react-host.ts`: open labels, late or reordered `code` values, and a new renderer. `useMermaidEditor` is exercised manually via the playground | B |
-| Published packages in an app's bundle | What a bundler keeps of the built packages | `corepack pnpm run test:packed` packs core, dom, React and Tiptap after `corepack pnpm build`, bundles one entry for each with esbuild and Vite, and checks that only the Pele entry holds the code that matches Pele drawings. It prints the sizes | A |
+| Published packages in an app's bundle | What a bundler keeps of the built packages | `corepack pnpm run test:packed` packs core, dom, React and Tiptap after `corepack pnpm build`, bundles one entry for each with esbuild and Vite, and checks that only the Pele entry holds the code that matches Pele drawings. It also checks that the default entry defers diagram code until first use, the slim build omits unselected editors, and the all entry works without dynamic imports. It prints the sizes | A |
 
 ## Honest residual
 
 What the current suite cannot catch:
+
+- **JSON diagrams:** `tests/browser/json.spec.ts` covers representative
+  Mermaid 13 interactions. It does not exercise every JSON string, object
+  layout or host integration. JSON diagrams are unavailable in Mermaid 11,
+  12 and Pele.
+- **YAML diagrams:** `tests/browser/yaml.spec.ts` covers representative
+  Mermaid 13 interactions; not every scalar style, collection layout or host
+  integration is exercised. YAML diagrams are unavailable in Mermaid 11,
+  12 and Pele.
+- **Railroad diagrams:** `tests/browser/railroad.spec.ts` exercises literal-only
+  IR, EBNF, ABNF and PEG rules on Mermaid 12.0.0, 12.4.1 and 13. Complex grammars,
+  references, escaped and repeated terminals remain source-only; Pele and
+  older Mermaid versions are not covered by these editing controls.
+
+- **Wardley maps:** `tests/browser/wardley.spec.ts` checks representative component rename,
+  references, coordinates, connections, nearby insertion and undo using real Mermaid 12.4.1 and 13;
+  it does not cover every supported name, layout or host integration.
 
 - **Connected architecture and requirement samples.** The architecture
   fixture keeps the services and group but omits unlabeled edges, which
@@ -54,10 +71,28 @@ What the current suite cannot catch:
   in the source pane), Yjs collaboration and its undo commands, and Tiptap
   with Pele are unproven.
 
-The playground doubles as a manual harness: every editable
-type has a sample, and the toolbar/popovers exercise the gesture surface.
+The playground doubles as a manual harness for its bundled samples. Other diagrams can be pasted when the selected renderer supports them, and the toolbar and popovers exercise the gesture surface. Version-gated JSON, YAML, Use Case and C4 beta fixtures live in `tests/browser/json.spec.ts`, `tests/browser/yaml.spec.ts` and `tests/browser/usecase.spec.ts` and `tests/browser/c4-beta.spec.ts`.
 
 ## Running
+
+The Event Modeling browser fixture in `tests/browser/eventmodeling.spec.ts` runs on the default Mermaid 11.17.2, 12.4.1 and 13.0.0 projects; use `MERMAID_PATH` to probe a different version.
+
+The Agentflow browser fixture in `tests/browser/agentflow.spec.ts` uses the
+real Mermaid 12 and 13 renderers, with version-gated headers. It checks a
+task label, typed branch label, nested-flow insertion, undo and read-only
+behavior. Unit tests cover preserved metadata, connector labels, typed edges,
+external replacement and conservative refusal of `global` containment.
+Run the focused browser fixture with `corepack pnpm exec playwright test --config tests/browser/playwright.config.ts tests/browser/agentflow.spec.ts`.
+
+The swimlane browser fixture in `tests/browser/swimlane.spec.ts` exercises
+`swimlane-beta` on Mermaid 11.16 and later and Mermaid 12, and both `swimlane` and `swimlane-beta` on
+Mermaid 13. It checks lane and handoff labels, a nested box, lane-scoped step
+insertion, a new lane with a starter step, a cross-lane connection, undo and
+read-only behavior. The test skips renderers that do not support these
+headers. Mermaid 12.4.1 does not visibly draw the nested box title in this
+fixture; the box can still be selected. Ambiguous ownership and unrecognized
+group boundaries are refused, and node deletion and duplication remain
+unavailable for swimlanes.
 
 ```bash
 corepack pnpm install --frozen-lockfile
@@ -108,7 +143,7 @@ edit as a gap.
   The architecture sample maps all five items on every pin.
 - Gitgraph (3/5, repeated branch names) and block (5/7, missing labels)
   remain partial on all three majors.
-- ZenUML is view-only. 11 and 12 draw it with the plugin, 13 by itself.
+- ZenUML's flat explicit-participant subset is editable; other forms remain view-only. `tests/browser/zenuml.spec.ts` checks 11 and 12 with the plugin and 13 by itself, including ordered insertion, undo, read-only, nested-source refusal and a stale-target interruption.
 
 ## Pele
 

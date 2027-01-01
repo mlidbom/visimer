@@ -1,3 +1,5 @@
+import { handDrawn } from '@mermaid-js/plugin-hand-drawn'
+import { math } from '@mermaid-js/plugin-math'
 import mermaid from 'mermaid'
 import {
   MermaidWysiwygEditor,
@@ -11,7 +13,10 @@ import {
 import { MermaidCanvasView, type Tool } from '@visimer/dom'
 import { MermaidCodeMirror } from '@visimer/codemirror'
 import { SAMPLES } from './samples'
+import { canvasTheme } from './canvas-theme'
 import './style.css'
+
+await mermaid.registerPlugins([math, handDrawn, canvasTheme])
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T
 
@@ -24,23 +29,6 @@ const typebadgeEl = $('#typebadge')
 const themeSel = $('#theme') as unknown as HTMLSelectElement
 const accentInput = $('#accent') as unknown as HTMLInputElement
 const readonlyChk = $('#readonly') as unknown as HTMLInputElement
-
-// ZenUML needs an external mermaid plugin — register it lazily and remember the outcome.
-let zenumlReady: Promise<boolean> | null = null
-function ensureZenuml(): Promise<boolean> {
-  if (!zenumlReady) {
-    zenumlReady = import('@mermaid-js/mermaid-zenuml')
-      .then(async (m) => {
-        await mermaid.registerExternalDiagrams([m.default])
-        return true
-      })
-      .catch((err) => {
-        console.warn('zenuml plugin failed to load', err)
-        return false
-      })
-  }
-  return zenumlReady
-}
 
 let editor: MermaidWysiwygEditor
 let view: MermaidCanvasView
@@ -83,11 +71,16 @@ function buildToolbar() {
     'tool',
   )
   connectBtn.dataset.tool = 'connect'
-
   const typeId = editor.result.typeInfo?.id
+  connectBtn.disabled = typeId === 'zenuml' || typeId === 'agentflow' || typeId === 'eventmodeling' || (typeId === 'wardley' && !editor.result.lineItems?.connectable)
+  if (typeId === 'wardley' && connectBtn.disabled) connectBtn.title = 'No new Wardley dependency is available'
+  if (typeId === 'agentflow') connectBtn.title = 'Connecting Agentflow nodes is not supported'
+  if (typeId === 'zenuml') connectBtn.title = 'Connecting ZenUML participants is not supported'
+  if (typeId === 'eventmodeling') connectBtn.title = 'Connecting Event Modeling frames is not supported'
+  if (connectBtn.disabled && view.currentTool === 'connect') view.setTool('select')
   const isSequence = typeId === 'sequence'
 
-  if (editor.result.lineItems) {
+  if (editor.result.lineItems?.addTemplate) {
     const addBtn = document.createElement('button')
     addBtn.textContent = '+ Item'
     addBtn.title = 'Add an item line'
@@ -186,16 +179,18 @@ function buildToolbar() {
     autoBtn.className = autoOn() ? 'active' : ''
     autoBtn.addEventListener('click', () => editor.dispatch({ type: 'seq.toggleAutonumber' }))
     toolbarEl.appendChild(autoBtn)
-  } else {
-    const addSel = document.createElement('select')
-    addSel.title = 'Add a node'
-    addSel.innerHTML =
-      `<option value="">+ Add node…</option>` + SHAPES.map((s) => `<option value="${s.id}">${s.label}</option>`).join('')
-    addSel.addEventListener('change', () => {
-      if (addSel.value) view.addNode(addSel.value as ShapeId)
-      addSel.value = ''
-    })
-    toolbarEl.appendChild(addSel)
+  } else if (typeId === 'flowchart' || typeId === 'swimlane') {
+    if (typeId === 'flowchart') {
+      const addSel = document.createElement('select')
+      addSel.title = 'Add a node'
+      addSel.innerHTML =
+        `<option value="">+ Add node…</option>` + SHAPES.map((s) => `<option value="${s.id}">${s.label}</option>`).join('')
+      addSel.addEventListener('change', () => {
+        if (addSel.value) view.addNode(addSel.value as ShapeId)
+        addSel.value = ''
+      })
+      toolbarEl.appendChild(addSel)
+    }
 
     const dirSel = document.createElement('select')
     dirSel.title = 'Layout direction'
@@ -208,7 +203,8 @@ function buildToolbar() {
     toolbarEl.appendChild(dirSel)
   }
 
-  btn('Delete', 'Delete selection (Del)', () => editor.deleteEntities(editor.selection))
+  const deleteBtn = btn('Delete', 'Delete selection (Del)', () => editor.deleteEntities(editor.selection))
+  deleteBtn.id = 'btn-delete'
   const undoBtn = btn('Undo', 'Undo (Cmd/Ctrl+Z)', () => editor.undo())
   const redoBtn = btn('Redo', 'Redo (Cmd/Ctrl+Shift+Z)', () => editor.redo())
   undoBtn.id = 'btn-undo'
@@ -228,8 +224,10 @@ function updateToolButtons() {
   })
   const undoBtn = toolbarEl.querySelector<HTMLButtonElement>('#btn-undo')
   const redoBtn = toolbarEl.querySelector<HTMLButtonElement>('#btn-redo')
+  const deleteBtn = toolbarEl.querySelector<HTMLButtonElement>('#btn-delete')
   if (undoBtn) undoBtn.disabled = !editor.canUndo
   if (redoBtn) redoBtn.disabled = !editor.canRedo
+  if (deleteBtn) deleteBtn.disabled = readonlyChk.checked || !editor.canDeleteEntities(editor.selection)
 }
 
 // ---------- inspector ----------
@@ -253,6 +251,22 @@ function buildInspector() {
     return
   }
   const id = sel[0]
+
+  if (editor.result.typeInfo?.id === 'agentflow') {
+    info.textContent = id
+    const node = id.startsWith('node:') ? graph.nodeById.get(id.slice(5)) : undefined
+    const edge = id.startsWith('edge:') ? graph.edges.find(edge => edge.entityId === id) : undefined
+    const op = node ? { type: 'renameNode' as const, id: node.id, label: node.label }
+      : edge ? { type: 'setEdgeLabel' as const, edgeId: id, label: edge.label ?? '' } : null
+    if (op && editor.preview(op) !== null) {
+      const rename = document.createElement('button')
+      rename.textContent = 'Edit label'
+      rename.disabled = readonlyChk.checked
+      rename.addEventListener('click', () => view.editEntityLabel(id))
+      inspectorEl.appendChild(rename)
+    }
+    return
+  }
 
   if (id.startsWith('node:')) {
     const node = graph.nodeById.get(id.slice(5))
@@ -323,7 +337,9 @@ function updateStatus() {
     ? `<a href="${t.docsUrl}" target="_blank">${t.name}</a> <em class="${t.capability}">${cap}</em>`
     : '<em>unknown type</em>'
   const diags = editor.diagnostics
-  if (view.renderError) {
+  if (!editor.code.trim()) {
+    statusbarEl.textContent = ''
+  } else if (view.renderError) {
     statusbarEl.innerHTML = `<span class="err">✕ ${escapeHtml(view.renderError)}</span>`
   } else if (diags.length) {
     statusbarEl.innerHTML = `<span class="err">✕ ${escapeHtml(diags[0].message)}</span>`
@@ -345,7 +361,7 @@ function buildSidebar(activeIndex: number) {
     const b = document.createElement('button')
     b.className = 'side-item' + (i === activeIndex ? ' active' : '')
     b.innerHTML = `<i class="dot ${t?.capability ?? 'render'}"></i>${sample.title}`
-    b.title = t?.capability === 'edit' ? 'Full WYSIWYG editing' : 'Rendered via mermaid; code editing with live preview'
+    b.title = t?.capability === 'edit' ? 'Canvas editing available' : 'Rendered via mermaid; code editing with live preview'
     b.addEventListener('click', () => loadSample(i))
     sidebarEl.appendChild(b)
   })
@@ -357,13 +373,8 @@ function buildSidebar(activeIndex: number) {
 
 // ---------- wiring ----------
 
-let currentSample = 0
-
-async function loadSample(index: number) {
-  currentSample = index
+function loadSample(index: number) {
   const sample = SAMPLES[index]
-
-  if (sample.typeId === 'zenuml') await ensureZenuml()
 
   view?.destroy()
   canvasEl.innerHTML = ''
@@ -373,7 +384,7 @@ async function loadSample(index: number) {
     editor,
     container: canvasEl,
     mermaid,
-    mermaidConfig: { theme: themeSel.value, securityLevel: 'loose' },
+    mermaidConfig: { theme: themeSel.value },
     accentColor: accentInput.value,
     readOnly: readonlyChk.checked,
   })
@@ -381,11 +392,12 @@ async function loadSample(index: number) {
   editor.on('change', () => {
     buildToolbar()
     buildInspector()
-    void view.validate().then(updateStatus)
+    updateStatus()
   })
 
   editor.on('selectionChange', () => {
     buildInspector()
+    updateToolButtons()
   })
 
   editor.on('diagnostics', updateStatus)
@@ -400,7 +412,7 @@ async function loadSample(index: number) {
   buildSidebar(index)
   buildToolbar()
   buildInspector()
-  void view.validate().then(updateStatus)
+  updateStatus()
 }
 
 themeSel.addEventListener('change', () => view.setMermaidConfig({ theme: themeSel.value }))
@@ -411,6 +423,7 @@ accentInput.addEventListener('input', () => {
 readonlyChk.addEventListener('change', () => {
   view.setReadOnly(readonlyChk.checked)
   buildToolbar()
+  buildInspector()
 })
 
-void loadSample(0)
+loadSample(0)

@@ -1,4 +1,4 @@
-import { parseSankeyRow, requirementEnds, requirementName } from '@visimer/core'
+import { parseSankeyRow, requirementEnds, requirementName } from '@visimer/core/base'
 import type {
   ClassGraph,
   ErGraph,
@@ -525,7 +525,7 @@ export function uniqueBy<T>(values: Iterable<T>, key: (value: T) => string | nul
   return index
 }
 
-function astId(id: string) {
+export function astId(id: string) {
   return id.replace(/[%>@#]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())
 }
 
@@ -955,9 +955,14 @@ export function correlateLineItems(svg: SVGSVGElement, graph: LineItemsGraph): C
   const edgeLabels = new Map<string, SVGGElement>()
   const failed: string[] = []
 
+  if (graph.typeId === 'venn' && graph.items.some(item => /^text\s/i.test(item.text))) {
+    return { nodes, edges, edgeLabels, failed: graph.items.map(item => item.entityId) }
+  }
+
   // leaf text carriers: svg <text>/<tspan-parents> and html label spans
   const candidates = [...svg.querySelectorAll<Element>('text, span, p, div')].filter(
-    (el) => el.tagName === 'text' || [...el.children].every(child => child.matches('br, strong, em, b, i, code')),
+    (el) => !(graph.typeId === 'venn' && el.closest('.venn-title')) &&
+      (el.tagName === 'text' || [...el.children].every(child => child.matches('br, strong, em, b, i, code'))),
   )
   const claimed = new Set<Element>()
   const modern = hasSourceIdentities(svg)
@@ -979,6 +984,7 @@ export function correlateLineItems(svg: SVGSVGElement, graph: LineItemsGraph): C
   }
   const drawnAs = new Map(candidates.map(el => [el, caption(el)]))
   const byText = uniqueBy(candidates, el => drawnAs.get(el) ?? null)
+  const treeLabels = uniqueBy(candidates.filter(el => el.classList.contains('treeView-node-label')), el => drawnAs.get(el) ?? null)
   const items = uniqueBy(captionItems(graph), item => item.matchText ? written(item.matchText) : null)
   const byIdentity = uniqueBy(graph.items, item => lineIdentity(graph.typeId, item.text))
   const rich = [...svg.querySelectorAll<SVGGElement>('g.mindmap-node, g.block > g.node, g.task, g.timeline-node')]
@@ -1008,6 +1014,10 @@ export function correlateLineItems(svg: SVGSVGElement, graph: LineItemsGraph): C
       continue
     }
     const target = written(item.label ?? item.matchText)
+    if (['treeview', 'ishikawa', 'venn', 'cynefin'].includes(graph.typeId) && items.get(target) !== item) {
+      failed.push(item.entityId)
+      continue
+    }
     let el: Element | null | undefined
     const pair = graph.typeId === 'c4' && c4Relation(item.text)
     if (hasInlineCaption(target) && ['mindmap', 'block', 'journey', 'timeline'].includes(graph.typeId)) {
@@ -1019,7 +1029,20 @@ export function correlateLineItems(svg: SVGSVGElement, graph: LineItemsGraph): C
         continue
       }
     }
-    if (pair && modern) {
+    if (graph.typeId === 'c4beta') {
+      const id = /^(?:person|softwareSystem|container|component|group|deploymentNode|infrastructureNode)\s+([\w-]+)/.exec(item.text)?.[1]
+      const owners = [...svg.querySelectorAll('g.c4-boundary[data-id], g.c4-shape[data-id]')].filter(owner => owner.getAttribute('data-id') === id)
+      const matches = owners.length === 1 ? candidates.filter(candidate => owners[0].contains(candidate) && candidate.matches('.c4-name, .c4-boundary-label') && drawnAs.get(candidate) === target) : []
+      el = items.get(target) === item && matches.length === 1 ? matches[0] : null
+    } else if (graph.typeId === 'usecase') {
+      const decl = /^(?:(actor|systemBoundary)\s+)?([A-Za-z0-9_]+)/.exec(item.text)
+      const kind = decl?.[1] === 'actor' ? 'actor' : decl?.[1] === 'systemBoundary' ? 'boundary' : 'usecase'
+      const owners = [...svg.querySelectorAll(modern ? '[data-ast][data-id]' : '[data-usecase-id][data-usecase-kind]')].filter(owner => modern
+        ? owner.getAttribute('data-id') === decl?.[2] && owner.getAttribute('data-ast')?.startsWith(kind + ':')
+        : owner.getAttribute('data-usecase-id') === decl?.[2] && owner.getAttribute('data-usecase-kind') === kind)
+      const matches = owners.length === 1 ? candidates.filter(candidate => owners[0].contains(candidate) && drawnAs.get(candidate) === target) : []
+      el = items.get(target) === item && matches.length === 1 ? matches[0] : null
+    } else if (pair && modern) {
       const group = identities.get(nextRelation('rel:' + pair))?.closest('.c4-relation')
       const labels = candidates.filter(c => group?.contains(c))
       el = labels.find(c => caption(c) === target)
@@ -1039,6 +1062,12 @@ export function correlateLineItems(svg: SVGSVGElement, graph: LineItemsGraph): C
         return service?.id === serviceId || service?.id === `${svg.id}-${serviceId}`
       })
       if (matches.length === 1) el = matches[0]
+    } else if (graph.typeId === 'treeview') {
+      el = treeLabels.get(target)
+    } else if (graph.typeId === 'ishikawa') {
+      el = byText.get(target)
+    } else if (graph.typeId === 'venn') {
+      el = byText.get(target)
     } else if (modern) {
       const key = lineIdentity(graph.typeId, item.text)
       const group = identities.get(keys?.get(item.entityId) ?? '')
@@ -1072,6 +1101,7 @@ export function correlateLineItems(svg: SVGSVGElement, graph: LineItemsGraph): C
       anchor = parent
     }
     if (graph.typeId === 'kanban') anchor = el.closest('.items > g.node') ?? anchor
+    if (graph.typeId === 'c4beta') anchor = el.closest('g.c4-shape, g.c4-boundary') ?? anchor
     if (graph.typeId === 'c4') {
       const shape = el.closest('g.c4-boundary, g.person-man, g.c4-shape, g[data-ast^="element:"]')
       const link = el.closest('g.edgeLabel')

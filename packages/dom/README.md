@@ -8,14 +8,23 @@ and keyboard editing, every gesture compiled to a minimal source edit by
 
 ```ts
 import mermaid from 'mermaid'
-import { MermaidWysiwygEditor } from '@visimer/core'
-import { MermaidCanvasView } from '@visimer/dom'
+import { createEditor, MermaidCanvasView } from '@visimer/dom'
 
-const editor = new MermaidWysiwygEditor({ code: 'flowchart TD\n  A --> B' })
+const editor = createEditor({ code: 'flowchart TD\n  A --> B' })
 new MermaidCanvasView({ editor, container: el, mermaid })
 ```
 
 Supports Mermaid 11.13 and later 11.x releases, Mermaid 12 and Mermaid 13.
+
+### Choose the editing code to ship
+
+- `@visimer/dom` loads the current diagram's editing code on demand, including when you pass an existing headless editor. Use ESM code splitting and deploy the chunks alongside your app.
+- `@visimer/dom/all` provides the same imports with all editors ready immediately. Use it for a single-file build.
+- `@visimer/dom/slim` lets you choose editors. For example, import `createEditor`, `MermaidCanvasView`, `flowchart` and `sequence` from that entry and call `createEditor({ code, diagrams: [flowchart, sequence] })`. Other types can still render without editing.
+
+The canvas loads its editor automatically. For direct edits, check `await editor.prepare()` first. It returns `false` if the type changed during loading or has no editor. A failed import rejects that call. In a canvas, a failed import leaves the SVG visible, with a warning in `editor.diagnostics`. Reload the page if the old chunks are no longer available.
+
+### Use Pele
 
 For Pele, install `pele` and pass the module through `peleAdapter`:
 
@@ -44,6 +53,30 @@ checked right after: text in a label that the person leaves, as the next section
 says, and an edit that outside changes overtook while it waited: two of them, or
 one for a label that has waited for a second.
 
+### Render and validation diagnostics
+
+Read `editor.diagnostics` or listen for `editor.on('diagnostics', diagnostics => …)`.
+Check each entry's `severity`: a warning can accompany a successful drawing.
+For example, Mermaid 13 can report `HTML_NOT_RENDERED` when it shows HTML tags
+as text. A failed render keeps the last good drawing and sets `view.renderError`.
+
+Use `code` for a specific diagnostic (such as `UNCLOSED`) and `errorCode` for
+the enclosing error (such as `SYNTAX`), when available. A non-null `span`
+selects `editor.code.slice(span.start, span.end)` in UTF-16 offsets.
+`line` and `column` start at 1. A warning without a location has `span: null`.
+
+`await view.validate()` checks the source without redrawing. Warnings don't
+make it return `false`. A successful parse doesn't dismiss a rendering problem
+for the same source.
+
+Views sharing an editor contribute their own diagnostics. Destroying a view
+removes its entries. Pass the built-in adapter's `validate` function through
+unchanged to get all parser diagnostics. A wrapper that forwards only the
+return value carries the first error or `null`, not warnings. For a custom
+validator, `{ message }` is enough to report an error. To forward its codes
+and location too, return a `Diagnostic` with `severity: 'error'` and `source`
+matching the adapter's `id`.
+
 ### History and host updates
 
 Call `editor.undo()` and `editor.redo()` directly. Both still return a boolean
@@ -68,7 +101,15 @@ If the target is gone or validation fails, the canvas names the discarded edit.
 Use `editor.setCode(text, 'external')` for an authoritative replacement, such as
 a collaborator's revision. The new source applies at once. A canvas edit that
 is still being checked is made again on the new source, unless that is a
-different diagram. If what it edits is gone, the canvas names the discarded edit.
+different diagram. Pending swimlane lane or step insertions and Agentflow task
+insertions are instead refused on any external source change, so a reused
+group ID cannot redirect an insertion. Event Modeling edits and insertions are
+refused when the target frame's number, kind, identifier or reset status changes;
+unrelated frame changes may still be followed.
+Cynefin also refuses a pending edit if a source, API or external change alters
+its decision text or owning domain, rather than following a potentially different target.
+Wardley similarly refuses a pending edit when its component declaration changes.
+If what it edits is gone, the canvas names the discarded edit.
 A label being typed stays open when the replacement leaves that label's text
 and element unchanged: typing continues on the new source, and text already
 written stays as its own undo step. Otherwise the canvas reports the lost text
@@ -76,6 +117,9 @@ and clears the selection, so that a Backspace meant for the text deletes nothing
 A click or drag under way continues when the replacement leaves its item
 unchanged. Otherwise the canvas cancels it with a notice, also when a drag is
 released before Pele has redrawn.
+
+JSON, YAML and Railroad are more conservative: a source-text replacement cancels an open or pending
+canvas edit, even when its value appears unchanged, to avoid retargeting it.
 
 `view.whenWritesSettle(): Promise<boolean>` is optional. Use it for **host-owned
 history** or when a host operation must depend on the outcome of a canvas edit

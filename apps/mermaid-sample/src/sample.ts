@@ -14,7 +14,7 @@ export function sample(mount: Mount, version?: HTMLSelectElement) {
   const diagram = document.createElement('select')
   diagram.setAttribute('aria-label', 'Diagram')
   const examples = SAMPLES.filter(sample =>
-    DIAGRAM_TYPES.some(type => type.id === sample.typeId && type.capability === 'edit'),
+    sample.typeId !== 'zenuml' && DIAGRAM_TYPES.some(type => type.id === sample.typeId && type.capability === 'edit'),
   )
   const editors = examples.map(({ title, code }) => {
     diagram.add(new Option(title))
@@ -64,9 +64,14 @@ export function sample(mount: Mount, version?: HTMLSelectElement) {
     function update() {
       undo.disabled = !editor.canUndo
       redo.disabled = !editor.canRedo
-      const { flowchart, state, classGraph, er, sequence } = editor.result
-      connect.disabled = !(flowchart || state || classGraph || er)
-      if (connect.disabled && connect.getAttribute('aria-pressed') === 'true') setConnect(false)
+      const { flowchart, state, classGraph, er, sequence, lineItems } = editor.result
+      const major = Number(version?.value.split('.')[0])
+      const lineConnect = (lineItems?.typeId === 'usecase' && major >= 12) || (lineItems?.typeId === 'c4beta' && major >= 13)
+      connect.disabled = !((flowchart && editor.result.typeInfo?.id !== 'agentflow') || state || classGraph || er || lineConnect)
+      if (connect.disabled && connect.getAttribute('aria-pressed') === 'true') {
+        if (editor.result.typeInfo?.id === 'agentflow') connect.setAttribute('aria-pressed', 'false')
+        else setConnect(false)
+      }
       hint.textContent = 'Click to select · Double-click to rename · Drag the background to pan'
       if (!connect.disabled) hint.append(' · Alt-drag to connect')
       if (sequence) hint.append(' · Drag messages to reorder')

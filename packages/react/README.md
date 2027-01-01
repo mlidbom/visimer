@@ -17,6 +17,10 @@ function App() {
 
 Supports Mermaid 11.13 and later 11.x releases, Mermaid 12 and Mermaid 13.
 
+The original `@visimer/react` components load every editor up front. To load editing support as each diagram appears, import `MermaidWysiwyg` from `@visimer/react/canvas` instead. Use an ESM build with code splitting and deploy the generated chunks. The diagram still draws if a chunk fails to load, but editing is unavailable.
+
+For programmatic edits in the lazy component's `onReady` callback, check that `await editor.prepare()` returns `true` first. Catch loading failures in your callback: `prepare()` rejects if the import fails, and the component does not await the callback. If checking `instanceof`, import `MermaidCanvasView` from the same React entry as the component.
+
 Also exports `MermaidCanvas` (bring your own editor instance) and
 `useMermaidEditor` (own the engine, re-render on change/selection).
 
@@ -79,6 +83,36 @@ Pressing outside the canvas reports the label being typed through
 the parent's state update yet. A handler in the same gesture, such as a Save
 button, should read the last `onCodeChange` value (for example from a ref) or
 the editor's source, not state from the current render.
+
+## Switch colors without redrawing
+
+With Mermaid 13's default CSS variable output, keep `mermaid` and
+`mermaidConfig` stable and change the colors on an ancestor of
+`MermaidWysiwyg` or `MermaidCanvas`. For example, toggle the `night` class
+on a wrapper around a flowchart:
+
+```css
+.night {
+  background: #20271a;
+  --mermaid-mainBkg: #293222;
+  --mermaid-nodeBorder: #8c997f;
+  --mermaid-nodeTextColor: #d6ddcd;
+  --mermaid-lineColor: #a6b399;
+  --mermaid-flowchartSymbolColor: #a6b399;
+  --mermaid-edgeLabelBackground: #20271a;
+  --mermaid-flowchartEdgeLabelColor: #d6ddcd;
+}
+```
+
+Only colors the SVG references as variables change. Other diagrams use
+[different variables](https://mermaid.js.org/config/theming.html), such as
+`--mermaid-actorBkg` and `--mermaid-signalColor` for sequences. An outside
+button press still commits an open edit and clears the canvas selection.
+
+Use `mermaidConfig`
+to redraw for fonts, layout or colors Mermaid chooses while rendering
+(such as text on a custom fill). Redraw for Mermaid 11, 12 or
+`output: { cssVariables: false }` too.
 
 ## Use Pele or your own Mermaid adapter
 

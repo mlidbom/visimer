@@ -220,14 +220,12 @@ export const SAMPLES: Sample[] = [
   },
   {
     typeId: 'zenuml',
-    title: 'ZenUML (plugin)',
+    title: 'ZenUML',
     code: `zenuml
-  title Order Service
-  @Actor Client
-  @Boundary OrderController
-  Client->OrderController.post(payload) {
-    return ok
-  }
+  @Actor Client as "Buyer"
+  OrderService
+  Client->OrderService: Place order
+  OrderService->Client: Confirmed
 `,
   },
   {

@@ -2787,6 +2787,22 @@ test('a flowchart whose styled connections cannot be counted has no button to ad
   await expect(page.getByTitle('Add connected shape')).toHaveCount(0)
 })
 
+test('edits a label beside another flowchart statement without rewriting its neighbors', async ({ page }, { project }) => {
+  const code = 'flowchart LR\n  %% Keep this\n  A[Draft] --> B{Review}; B --> C[Publish]\n'
+  await mountDiagram(page, project.name, code, true)
+  const { x, y } = await linePoint(page, 'Publish')
+  await page.mouse.dblclick(x, y)
+  await expect(page.locator('main [contenteditable=true]')).toHaveText('Publish')
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.insertText('Send')
+  await page.keyboard.press('Enter')
+  expect(await settledCode(page)).toBe(code.replace('Publish', 'Send'))
+  await page.waitForFunction(() => window.canvas.renders.at(-1)?.code?.includes('Send'))
+  await linePoint(page, 'Send')
+  await page.keyboard.press('ControlOrMeta+z')
+  expect(await settledCode(page)).toBe(code)
+})
+
 test('a new shape does not take the name of one on a line with two connections', async ({ page }, { project }) => {
   const code = 'flowchart LR\n C[Keep] --> D; E --> F\n A[Start] --> B[End]\n'
   await mountDiagram(page, project.name, code, true)
@@ -6912,6 +6928,24 @@ test('an open Colors panel fits after resize and scrolls to the last swatch', as
   await checkEdit(page, { type: 'setNodeColor', id: 'C', prop: 'color', value: '#64748b' })
 })
 
+test('manual zoom resize preserves an open panel and does not reopen a dismissed one', async ({ page }, { project }) => {
+  await mountDiagram(page, project.name, orderFlow, true)
+  await page.getByTitle('Zoom in').click()
+  const moved = await camera(page)
+  await page.locator('[data-mw-entity="node:C"]').click()
+  await page.getByTitle('Colors', { exact: true }).click()
+  const panel = page.locator('.mw-popover-panel')
+  await expect(panel).toBeVisible()
+  await resizeCanvas(page, 700, 600)
+  expect(await camera(page)).toBe(moved)
+  await expect(panel).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await resizeCanvas(page, 680, 580)
+  expect(await camera(page)).toBe(moved)
+  await expect(panel).toHaveCount(0)
+})
+
 test('external changes keep each view in its own fit or manual camera mode', async ({ page }, { project }) => {
   const small = 'flowchart TD\n  A[One] --> B[Two]\n  B --> C[Three]\n  C --> D[Four]\n'
   await page.addStyleTag({ content: 'body{display:flex;margin:0}main,aside{width:571px!important;height:830px!important}' })
@@ -8846,31 +8880,30 @@ test('trailing spaces and arrow edits keep the rendered line count', async ({ pa
     }
     const measure = (el: Element) => {
       const range = new Range()
-      range.selectNodeContents(el)
-      const runs = [...range.getClientRects()].filter(r => r.width > 0)
-      return new Set(runs.map(r => Math.round(r.y))).size
-    }
-    await page.evaluate(() => window.canvas.endFrames())
-    const firstGlyph = (el: Element) => {
-      const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()
-      if (!text) throw Error('Missing text')
-      const range = new Range()
-      range.setStart(text, 0)
-      range.setEnd(text, 1)
+      const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      const runs: DOMRect[] = []
+      for (let node = text.nextNode(); node; node = text.nextNode()) {
+        range.selectNodeContents(node)
+        for (const rect of range.getClientRects()) if (rect.width > 0) runs.push(rect)
+      }
+      if (!runs.length) throw Error('Missing label text')
       const svg = document.querySelector<SVGSVGElement>('main .mw-svg-host > svg')
       const matrix = svg?.getScreenCTM()
       if (!matrix) throw Error('Missing canvas matrix')
-      return (range.getBoundingClientRect().left - matrix.e) / matrix.a
+      return {
+        lines: new Set(runs.map(run => Math.round(run.y))).size,
+        left: (runs[0].left - matrix.e) / matrix.a,
+      }
     }
-    const left = await input.evaluate(firstGlyph)
-    const lines = await input.evaluate(measure)
+    await page.evaluate(() => window.canvas.endFrames())
+    const { left, lines } = await input.evaluate(measure)
     const count = await page.evaluate(() => window.canvas.renders.length)
     await page.keyboard.press('Enter')
     await page.waitForFunction(n => window.canvas.renders.length > n, count)
     const rendered = node.locator('p, .html-label, text').first()
     const actual = await rendered.evaluate(measure)
-    expect(lines, id).toBe(actual)
-    if (id === 'A') expect(Math.abs(left - await rendered.evaluate(firstGlyph))).toBeLessThanOrEqual(1)
+    expect(lines, id).toBe(actual.lines)
+    if (id === 'A') expect(Math.abs(left - actual.left)).toBeLessThanOrEqual(1)
     if (id === 'A') expect(await settledCode(page)).toBe(code.replace('Customer order', 'Customer order    x'))
   }
 })
@@ -12821,6 +12854,26 @@ test('tiptap: undoing past a refused label taken back ends at the original docum
     while (editor.commands.undo()) continue
   })
   expect(await page.evaluate(() => window.tiptap.text())).toBe(before)
+})
+
+test('a redraw at the first SVG insertion keeps the first double-click on its label', async ({ page }, { project }) => {
+  await page.evaluate(async args => {
+    const redraw = new Promise<void>(resolve => {
+      const main = document.querySelector('main')!
+      const observer = new MutationObserver(() => {
+        if (!main.querySelector('.mw-svg-host > svg')) return
+        observer.disconnect()
+        resolve(window.canvas.view.render())
+      })
+      observer.observe(main, { childList: true, subtree: true })
+    })
+    await window.mount(args)
+    await redraw
+  }, { code: leaveChart, plugin: false, usePele: project.name === 'pele', panZoom: true })
+  const p = await point(page, 'Do it')
+  await page.mouse.dblclick(p.x, p.y)
+  await expect(page.locator('main [contenteditable=true]')).toBeFocused()
+  expect(await page.evaluate(() => window.canvas.editor.selection)).toEqual(['node:C'])
 })
 
 for (const close of ['while typing', 'after Escape', 'after Enter']) {
