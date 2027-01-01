@@ -5542,6 +5542,8 @@ export class CanvasView {
     }
     const obstacles = [...svg.querySelectorAll('[data-mw-entity]')].flatMap(el =>
       areas(el).map(area => ({ ...area, selected: el.getAttribute('data-mw-entity') === id })))
+      // The buttons of a lane may be on its own background.
+      .filter(area => !(heading && area.selected && 'interior' in area))
     if (this.editor.result.typeInfo?.id === 'eventmodeling') {
       for (const edge of svg.querySelectorAll('path.em-relation')) obstacles.push(...areas(edge).map(area => ({ ...area, selected: false })))
     }

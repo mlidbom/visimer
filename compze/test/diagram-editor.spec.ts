@@ -819,6 +819,46 @@ test('Ctrl+Enter asks for OK, also while a label is typed', async ({ page }) => 
   expect(await kinds(page, 'accept')).toEqual(['accept', 'accept'])
 })
 
+// Visimer's own code puts them there, by a line of ours in positionPopover in packages/dom/src/view.ts.
+for (const { lane, heading } of [
+  { lane: 'lane1', heading: 'b' },
+  { lane: 'Shop', heading: 'Shop' },
+])
+  test(`the buttons of the selected lane ${lane} are at that lane, beside its heading`, async ({ page }) => {
+    await open(
+      page,
+      `swimlane LR
+    subgraph Customer
+        order[Place order]
+        pay[Pay]
+    end
+    subgraph lane1 [b]
+      step1[New step]
+    end
+    subgraph Shop
+        pack[Pack it]
+        send[Send it]
+    end
+    order --> pack
+    pack --> send
+`,
+    )
+    const selected = page.locator(`.mw-svg-host > svg [data-mw-entity="subgraph:${lane}"]`)
+    const within = (await selected.boundingBox())!
+    await selected.click({ position: { x: within.width / 2, y: 10 } })
+    await expect(page.getByTitle('Rename lane')).toBeVisible()
+
+    const buttons = (await page.locator('.mw-popover').boundingBox())!
+    expect(buttons.y).toBeGreaterThanOrEqual(within.y)
+    expect(buttons.y + buttons.height).toBeLessThanOrEqual(within.y + within.height)
+    expect(buttons.x + buttons.width).toBeGreaterThan(within.x)
+    expect(buttons.x).toBeLessThan(within.x + within.width)
+    const text = (await drawn(page, heading).boundingBox())!
+    const isBeside =
+      buttons.x >= text.x + text.width || buttons.x + buttons.width <= text.x || buttons.y >= text.y + text.height || buttons.y + buttons.height <= text.y
+    expect(isBeside).toBe(true)
+  })
+
 test('Escape goes back one step at a time, and asks for Cancel last', async ({ page }) => {
   await open(page, 'flowchart LR\n  A[Old] --> B\n')
   await drawn(page, 'Old').click()
