@@ -45,8 +45,8 @@ const edits = async (page: Page) => (await messages(page)).filter(({ kind }) => 
 const sourceIn = async (page: Page) => (await edits(page)).at(-1)?.source
 const drawings = async (page: Page) => (await messages(page)).filter(({ kind }) => kind === 'drawn')
 
-const open = async (page: Page, source: string) => {
-  await page.evaluate(([source, light]) => window.diagramEditor.open(source, light), [source, light] as const)
+const open = async (page: Page, source: string, looks: Looks = light) => {
+  await page.evaluate(([source, looks]) => window.diagramEditor.open(source, looks), [source, looks] as const)
   await expect.poll(() => drawings(page)).toHaveLength(1)
 }
 
@@ -281,6 +281,28 @@ test('Numbered messages: turns the numbers on and off', async ({ page }) => {
   await expect.poll(() => sourceIn(page)).toBe('sequenceDiagram\n  A->>B: Hi\n')
   await expect(numbered).toHaveAttribute('aria-pressed', 'false')
 })
+
+for (const [theme, looks] of Object.entries({ light, dark }))
+  for (const { name, source, press } of [
+    { name: 'Connect', source: 'flowchart LR\n  A\n', press: (page: Page) => button(page, 'Connect').click() },
+    { name: 'Numbered messages', source: 'sequenceDiagram\n  A->>B: Hi\n', press: (page: Page) => button(page, 'Numbered messages').click() },
+    {
+      name: 'Left to right',
+      source: 'flowchart LR\n  A\n',
+      press: async (page: Page) => {
+        await page.getByTitle('Direction').click()
+        await page.locator('#bar [popover]').getByText('Left to right').hover()
+      },
+    },
+  ])
+    test(`${name}: can be read while it is pressed and the pointer is on it, in the ${theme} theme`, async ({ page }) => {
+      await open(page, source, looks)
+      await press(page)
+      const pressed = page.locator('#bar button[aria-pressed="true"]:hover')
+      await expect(pressed).toHaveText(name)
+      await expect(pressed).toHaveCSS('color', 'rgb(255, 255, 255)')
+      await expect(pressed).toHaveCSS('background-color', 'rgb(99, 102, 241)')
+    })
 
 test('the buttons are those for the type of the diagram, also when that changes', async ({ page }) => {
   const undoAndRedo = ['Undo (Ctrl+Z)', 'Redo (Ctrl+Y)']

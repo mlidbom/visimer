@@ -24,7 +24,7 @@
       #bar .group { display: flex; gap: 2px; }
       #bar .group:empty { display: none; }
       #bar button { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; white-space: nowrap; }
-      #bar button:enabled:hover { background: color-mix(in srgb, CanvasText 10%, transparent); }
+      #bar button:enabled:not([aria-pressed="true"]):hover { background: color-mix(in srgb, CanvasText 10%, transparent); }
       #bar button:disabled { opacity: 0.4; }
       #bar button[aria-pressed="true"] { background: #6366f1; color: #fff; }
       #bar button.opens-shapes { padding: 0 4px; margin-left: -4px; }
