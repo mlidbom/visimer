@@ -19,6 +19,9 @@
     #edit = 0
     #session = null
 
+    // What Visimer wrote last of a label that was open, and that label.
+    written = null
+
     // Visimer's own buttons and keys come here too.
     dispatch(op, origin) {
       if (!opsThatAdd.has(op.type)) return super.dispatch(op, origin)
@@ -39,7 +42,11 @@
           this.#session = null
         }
       }
-      return { ...session, update: (op) => within(() => session.update(op)), abort: () => within(() => session.abort()) }
+      const update = (op) => {
+        this.written = { op, label: openLabel() }
+        return within(() => session.update(op))
+      }
+      return { ...session, update, abort: () => within(() => session.abort()) }
     }
 
     numberOfTheEditOf({ origin }) {
@@ -360,7 +367,7 @@
   }
 
   // Closes the label without writing anything, and returns whether that dropped a text that isn't in the source. Visimer does both when it becomes
-  // read-only, and announces what it dropped. view.commitEdit() would write a text again that the application has just undone.
+  // read-only, and announces what it dropped.
   const dropLabel = () => {
     const status = canvas.querySelector('.mw-action-status')
     status.textContent = ''
@@ -418,7 +425,11 @@
     },
 
     setSource(source) {
-      if (source !== editor.code) editor.setCode(source, 'external')
+      if (source === editor.code) return
+      editor.setCode(source, 'external')
+      // When the application has undone the text of an open label, Visimer leaves that open, and would write the text again.
+      const { op, label } = editor.written ?? {}
+      if (op && label && label === openLabel() && editor.preview(op) !== editor.code) dropLabel()
     },
 
     setLooks(looks) {

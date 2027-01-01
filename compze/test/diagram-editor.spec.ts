@@ -1273,9 +1273,9 @@ for (const { name, source, type, expected = source } of [
     expect((await sourceIn(page)) ?? source).toBe(expected)
   })
 
-for (const { name, set, wasOpen, text } of [
-  { name: 'with a change elsewhere', set: named('New') + '  B --> C\n', wasOpen: false, text: 'C' },
-  { name: 'without what was written', set: named('Old'), wasOpen: true, text: 'Old' },
+for (const { name, set, text } of [
+  { name: 'with a change elsewhere', set: named('New') + '  B --> C\n', text: 'C' },
+  { name: 'without what was written', set: named('Old'), text: 'Old' },
 ])
   test(`closeDialog leaves the source that the application set after a label was written, ${name}`, async ({ page }) => {
     await open(page, named('Old'))
@@ -1285,11 +1285,78 @@ for (const { name, set, wasOpen, text } of [
     await expect.poll(() => sourceIn(page)).toBe(named('New'))
     await expect(openField(page)).toHaveText('New')
     await page.evaluate((source) => window.diagramEditor.setSource(source), set)
-    expect(await closeDialog(page)).toEqual(closed(wasOpen))
+    expect(await closeDialog(page)).toEqual(closed(false))
     await expect(openField(page)).toHaveCount(0)
     await expect(drawn(page, text)).toBeVisible()
     expect(await edits(page)).toHaveLength(1)
   })
+
+// Visimer writes these labels while they are open. It closes the others when the person clicks outside the page.
+for (const { name, source } of [
+  { name: 'a box', source: named('Old') },
+  { name: 'an arrow', source: 'flowchart LR\n  A -->|Old| B\n' },
+  { name: 'a state', source: 'stateDiagram-v2\n  s1: Old\n  s1 --> B\n' },
+  { name: 'a transition', source: 'stateDiagram-v2\n  A --> B: Old\n' },
+  { name: 'a step in a swimlane', source: 'swimlane LR\n  subgraph one [One]\n    A[Old] --> B\n  end\n' },
+  { name: 'a task of an agent', source: 'agentflow LR\n  flow a["Team"]\n    b["Old"]\n  end\n' },
+])
+  test(`the name of ${name} that the application undoes stays undone, until the application redoes it`, async ({ page }) => {
+    await open(page, source)
+    await drawn(page, 'Old').dblclick()
+    await page.keyboard.type('New')
+    await leave(page)
+    const renamed = source.replace('Old', 'New')
+    await expect.poll(() => sourceIn(page)).toBe(renamed)
+    await expect(openField(page)).toHaveText('New')
+
+    await page.evaluate((source) => {
+      window.diagramEditor.setSource(source)
+      return window.diagramEditor.finishLabel()
+    }, source)
+    expect((await messages(page)).at(-1)).toEqual({ kind: 'finished', isWritten: true })
+    await expect(openField(page)).toHaveCount(0)
+    await expect(drawn(page, 'Old')).toBeVisible()
+
+    await page.evaluate((source) => window.diagramEditor.setSource(source), renamed)
+    await expect(drawn(page, 'New')).toBeVisible()
+    await page.evaluate(() => window.diagramEditor.finishLabel())
+    expect(await kinds(page, 'edited', 'finished')).toEqual(['edited', 'finished', 'finished'])
+  })
+
+test('a label whose text is in the source that the application sets stays open, and what is typed next is written', async ({ page }) => {
+  await open(page, named('Old'))
+  await drawn(page, 'Old').dblclick()
+  await page.keyboard.type('New')
+  await leave(page)
+  await expect.poll(() => sourceIn(page)).toBe(named('New'))
+  const set = named('New') + '  B --> C\n'
+  await page.evaluate((source) => window.diagramEditor.setSource(source), set)
+  await expect(openField(page)).toBeFocused()
+  await page.keyboard.type('er')
+  await page.evaluate(() => window.diagramEditor.finishLabel())
+  expect((await messages(page)).filter(({ kind }) => ['edited', 'finished'].includes(kind)).slice(1)).toMatchObject([
+    { kind: 'edited', source: set.replace('New', 'Newer'), previous: set },
+    { kind: 'finished', isWritten: true },
+  ])
+})
+
+test('a label with a text that cannot be used stays open when the application changes something else in the source', async ({ page }) => {
+  await open(page, wardley)
+  await editVisibility(page, '7')
+  await leave(page)
+  const set = wardley + '  component Bb [0.30, 0.75]\n'
+  await page.evaluate((source) => window.diagramEditor.setSource(source), set)
+  await page.evaluate(() => window.diagramEditor.finishLabel())
+  await expect(openField(page)).toHaveText('7')
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type('0.5')
+  await page.evaluate(() => window.diagramEditor.finishLabel())
+  expect((await messages(page)).filter(({ kind }) => ['edited', 'finished'].includes(kind))).toMatchObject([
+    { kind: 'finished', isWritten: false },
+    { kind: 'edited', source: set.replace('0.60', '0.5'), previous: set },
+    { kind: 'finished', isWritten: true },
+  ])
+})
 
 test('closeDialog drops a name that is being typed while the page has the focus, and leaves Pan & zoom on', async ({ page }) => {
   await open(page, named('Old'))

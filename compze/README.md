@@ -28,7 +28,7 @@ use your project from depending on it.
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Visimer" Version="2.2.1-compze.3" GeneratePathProperty="true" PrivateAssets="all" />
+  <PackageReference Include="Visimer" Version="2.2.1-compze.4" GeneratePathProperty="true" PrivateAssets="all" />
   <None Include="$(PkgVisimer)/diagram-editor.*;$(PkgVisimer)/visimer.min.js" Link="DiagramEditor/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
 </ItemGroup>
 ```
@@ -49,7 +49,7 @@ The application calls these, as JavaScript in the page:
 | Call | What it does |
 |---|---|
 | `diagramEditor.open(source, looks)` | Shows the diagram. Call it once for each `loaded`, before the others. |
-| `diagramEditor.setSource(source)` | Shows another source. That alone never leads to an `edited`. But an edit that is still being checked is then made in this source, with an `edited` that has it as `previous`. The edit is dropped when this source is another diagram, or no longer has what the edit changes. |
+| `diagramEditor.setSource(source)` | Shows another source. That alone never leads to an `edited`. But an edit that is still being checked is then made in this source, with an `edited` that has it as `previous`. The edit is dropped when this source is another diagram, or no longer has what the edit changes. A label that is being typed stays open when something else has changed. But when its text was written and isn't in this source any more, as after an undo, the label is closed, and its text isn't written again. |
 | `diagramEditor.setLooks(looks)` | Changes the looks: `{ theme, background, fontFamily }`, where `theme` is one of Mermaid's, `'dark'` or `'default'`, `background` a colour of CSS, and `fontFamily` a list of fonts as in CSS, for all text in the diagram. Without `fontFamily`, the diagram has Mermaid's default fonts. |
 | `diagramEditor.setHistory({ canUndo, canRedo })` | Enables the buttons for undo and redo. Both are disabled before the first call. |
 | `diagramEditor.setError(error)` | Displays the error at the top right of the diagram, until the next call. `null` removes the error. What is between backticks is displayed as code. The error stays when the source changes, so call this after each change, with the new error or `null`. Until the first call, the page displays Visimer's own errors. |
@@ -63,8 +63,8 @@ The page calls `invokeCSharpAction` with each message, as JSON:
 | `{ kind: 'loaded' }` | The page is ready for `open`. It comes again when the page is loaded again. |
 | `{ kind: 'edited', source, previous, edit }` | The person has changed the diagram. `previous` is the source that the change was made in: ignore the message when the application has another one by now, as that is on its way to the page. `edit` is a number. Messages in a row with the same number are one step to undo. |
 | `{ kind: 'drawn', error }` | The source has been drawn, or can't be. `error` is null, or says why. The last drawing then stays. |
-| `{ kind: 'finished', isWritten }` | The answer to `finishLabel`, after any `edited` that it led to. When `isWritten` is false, the text can't be used, and the label stays open and says so. It's also false when `setSource` has just changed or removed what the person was typing in. That label is closed. |
-| `{ kind: 'dialogClosed', wasOpen }` | The answer to `closeDialog`, once for each call, after any `edited` that was still on its way. `wasOpen` is true only when the call has closed a dialog, or dropped a text that isn't in the source. It's false when there was nothing to close, and also when the call has closed a label whose text is in the source or wasn't changed. |
+| `{ kind: 'finished', isWritten }` | The answer to `finishLabel`, after any `edited` that it led to. When `isWritten` is false, the text can't be used, and the label stays open and says so. It's also false when `setSource` changes or removes what the person was typing in before this answer. That label is closed. When `setSource` has closed the label before `finishLabel` is called, there is nothing to write, and `isWritten` is true. |
+| `{ kind: 'dialogClosed', wasOpen }` | The answer to `closeDialog`, once for each call, after any `edited` that was still on its way. `wasOpen` is true only when the call has closed a dialog, or dropped a text that isn't in the source. It's false when there was nothing to close, as when `setSource` has closed the label before, and also when the call has closed a label whose text is in the source or wasn't changed. |
 | `{ kind: 'undo' }`, `{ kind: 'redo' }` | The person wants that, by button or by key. |
 | `{ kind: 'accept' }`, `{ kind: 'cancel' }` | The person has pressed Ctrl+Enter, or Escape with nothing left in the editor to go back from. |
 
